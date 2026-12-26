@@ -1,7 +1,7 @@
 {
   "name": "shtab",
   "productName": "Shtab",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Голосовой чат с демонстрацией экрана для локальной сети (Radmin VPN)",
   "author": "Shtab",
   "private": true,
