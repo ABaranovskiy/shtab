@@ -1,0 +1,196 @@
+'use strict';
+// Проверка на настоящих экземплярах приложения. node test/e2e.js [voice|screen] [путь к exe]
+const { _electron } = require('playwright-core');
+const { spawn } = require('child_process');
+const assert = require('node:assert');
+const fs = require('fs'), os = require('os'), path = require('path');
+
+const ROOT = path.join(__dirname, '..');
+const SHOTS = process.env.SHOTS;
+const exe = process.argv[3];
+const ip = Object.values(os.networkInterfaces()).flat().find((a) => a.family === 'IPv4' && a.address.startsWith('26.'))?.address || '127.0.0.1';
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const apps = new Set(), dirs = new Set();
+const kill = (a) => { try { process.kill(a.pid); } catch { /* уже закрыт */ } };
+const log = (...a) => console.log(((performance.now() / 1000).toFixed(1) + 's').padStart(6), ...a);
+
+async function until(what, fn, ms = 20000) {
+  const end = Date.now() + ms;
+  let last;
+  while (Date.now() < end) { try { last = await fn(); if (last) return last; } catch (e) { last = e.message; } await sleep(100); }
+  throw new Error(`не дождались: ${what} (последнее: ${last})`);
+}
+
+async function launch(name, port, patch = {}) {
+  const profile = `e2e-${process.pid}-${Buffer.from(name).toString("hex")}`;
+  const dir = path.join(process.env.APPDATA, `Shtab-${profile}`);
+  dirs.add(dir);
+  fs.mkdirSync(dir, { recursive: true });
+  // Обработку отключаем: шумоподавление вырезает тестовый писк.
+  if (!fs.existsSync(path.join(dir, 'settings.json'))) fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ nick: name, port, aec: false, ns: false, agc: false, closeToTray: false, ...patch }));
+  const app = await _electron.launch({
+    executablePath: exe || require('electron'),
+    args: [...(exe ? [] : [ROOT]), `--profile=${profile}`, '--use-fake-device-for-media-stream', '--mute-audio'],
+  });
+  apps.add(app);
+  // app.process() на Windows — это оболочка, поэтому берём настоящий pid.
+  app.pid = await app.evaluate(() => process.pid);
+  const page = await app.firstWindow();
+  page.on('console', (m) => { if (m.type() === 'error') log(`[${name}]`, m.text()); });
+  page.on('pageerror', (e) => log(`[${name}] PAGEERROR`, e.message));
+  await page.waitForFunction(() => window.debugApp);
+  return { app, page, name };
+}
+const enter = async (c) => { await c.page.click('#enterBtn'); await c.page.waitForSelector('#room:not([hidden])', { timeout: 15000 }); };
+const linked = (c, n) => until(`${c.name}: ${n} соединений`, () => c.page.evaluate((k) => { const { mesh } = debugApp; return mesh.peers.size === k && [...mesh.peers.keys()].every((i) => mesh.connected(i)); }, n));
+const hears = (c, nick, ms = 8000) => until(`${c.name} слышит ${nick}`, () => c.page.evaluate((k) => { const p = [...debugApp.people.values()].find((x) => x.nick === k); return p && debugApp.audio.peerSpeaking(p.id); }, nick), ms);
+const maxLevel = (c, nick) => c.page.evaluate(async (k) => {
+  const p = [...debugApp.people.values()].find((x) => x.nick === k); let m = 0;
+  for (let i = 0; i < 30; i++) { debugApp.audio.peerSpeaking(p.id); m = Math.max(m, debugApp.audio.peers.get(p.id).meter.level); await new Promise((r) => setTimeout(r, 50)); }
+  return m;
+}, nick);
+const li = (c, nick) => c.page.locator('#people li', { has: c.page.locator('.nick', { hasText: nick }) });
+
+async function voice() {
+  const port = 17801;
+  const [a, b, c] = await Promise.all(['Аня', 'Боря', 'Вова'].map((n) => launch(n, port)));
+  if (SHOTS) await a.page.screenshot({ path: path.join(SHOTS, 'start.png') });
+  await enter(a);
+  if (SHOTS) await a.page.screenshot({ path: path.join(SHOTS, 'alone.png') });
+  await Promise.all([enter(b), enter(c)]);
+  await Promise.all([a, b, c].map((x) => linked(x, 2)));
+  log('ok: трое соединены, адрес', ip);
+  for (const x of [a, b, c]) for (const y of [a, b, c]) if (x !== y) await hears(x, y.name);
+  log('ok: каждый слышит каждого');
+  const path_ = await a.page.evaluate(async () => { const r = []; for (const p of debugApp.mesh.peers.values()) { const s = await p.link.pc.getStats(); for (const x of s.values()) { if (x.type === 'local-candidate') r.push(x.address); if (x.type === 'inbound-rtp') r.push(`jb=${Math.round((x.jitterBufferDelay / x.jitterBufferEmittedCount) * 1000)}ms`); } } return r; });
+  assert.ok(!path_.some((x) => String(x).endsWith('.local')), 'адреса скрыты mDNS');
+  log('   кандидаты и буфер:', [...new Set(path_)].join(' '));
+
+  await li(b, 'Аня').locator('input').fill('150');
+  await until('усиление 1.5', () => b.page.evaluate(() => [...debugApp.audio.peers.values()].some((p) => Math.abs(p.gain.gain.value - 1.5) < 0.02) && [...debugApp.audio.peers.values()].some((p) => p.gain.gain.value === 1)));
+  await li(b, 'Вова').locator('.pmute').click();
+  await until('локальное заглушение', () => b.page.evaluate(() => [...debugApp.audio.peers.values()].some((p) => p.gain.gain.value < 0.001)));
+  log('ok: громкость каждого отдельно, локальное заглушение');
+  if (SHOTS) await b.page.screenshot({ path: path.join(SHOTS, 'room.png') });
+
+  await a.page.click('#bMic');
+  await until('значок у Бори', () => li(b, 'Аня').locator('.flags svg').count());
+  await sleep(500);
+  assert.ok((await maxLevel(b, 'Аня')) < 0.001, 'звук идёт при выключенном микрофоне');
+  await a.page.click('#bMic');
+  await hears(b, 'Аня');
+  await a.page.click('#bDeaf');
+  await until('deafen', () => a.page.evaluate(() => debugApp.audio.master.gain.value < 0.001 && !debugApp.audio.micStream.getAudioTracks()[0].enabled));
+  await a.page.click('#bDeaf');
+  log('ok: выключение микрофона и звука');
+
+  await b.page.click('#bGear');
+  if (SHOTS) { await sleep(300); await b.page.screenshot({ path: path.join(SHOTS, 'settings.png') }); }
+  await b.page.click('input[value=ptt]');
+  const key = (kind) => b.app.evaluate(({ app }, k) => { const { uIOhook, UiohookKey } = process.mainModule.require(app.getAppPath() + '/node_modules/uiohook-napi'); uIOhook.keyToggle(UiohookKey.F24, k); }, kind);
+  await b.page.click('[data-hk=ptt]');
+  await until('клавиша записана', async () => { await key('down'); await key('up'); await sleep(150); return (await b.page.textContent('[data-hk=ptt]')) === 'F24'; });
+  const micOn = () => b.page.evaluate(() => debugApp.audio.micStream.getAudioTracks()[0].enabled);
+  await until('PTT отпущена', async () => !(await micOn()));
+  await key('down');
+  await until('PTT нажата', micOn, 1500);
+  await key('up');
+  await until('PTT отпущена', async () => !(await micOn()), 1500);
+  await b.page.click('input[value=voice]');
+  await b.page.click('#settings [data-close]');
+  log('ok: push-to-talk глобальной клавишей');
+
+  await b.page.evaluate(() => [...debugApp.mesh.peers.values()].forEach((p) => p.link.pc.close()));
+  await until('разрыв замечен', () => b.page.evaluate(() => ![...debugApp.mesh.peers.keys()].every((i) => debugApp.mesh.connected(i))));
+  await Promise.all([a, b, c].map((x) => linked(x, 2)));
+  await hears(a, 'Боря');
+  assert.ok(await b.page.evaluate(() => [...debugApp.audio.peers.values()].some((p) => Math.abs(p.gain.gain.value - 1.5) < 0.02)), 'громкость сбросилась после переподключения');
+  log('ok: голос восстановился после обрыва, громкость сохранилась');
+
+  process.kill(a.app.pid); apps.delete(a.app);
+  await until('связь восстановлена без хоста', async () => (await Promise.all([b, c].map((x) => x.page.evaluate(() => [...debugApp.people.values()].map((p) => p.nick).includes('Аня') === false && document.getElementById('roomStatus').textContent === '')))).every(Boolean), 30000);
+  await hears(b, 'Вова'); await hears(c, 'Боря');
+  assert.ok(await b.page.evaluate(() => !document.getElementById('room').hidden));
+  log('ok: хост упал, комнату подхватил другой участник');
+  const a2 = await launch('Аня', port);
+  await enter(a2);
+  await Promise.all([a2, b, c].map((x) => linked(x, 2)));
+  await hears(a2, 'Вова');
+  log('ok: вернувшийся участник снова в комнате');
+  await b.page.click('#bLeave'); // кто-то из b и c сейчас хост; выходят по очереди
+  await Promise.all([a2, c].map((x) => linked(x, 1)));
+  await c.page.click('#bLeave');
+  await until('Аня одна', () => a2.page.evaluate(() => debugApp.people.size === 0 && !document.getElementById('alone').hidden));
+  await enter(c);
+  await Promise.all([a2, c].map((x) => linked(x, 1)));
+  await hears(a2, 'Вова');
+  log('ok: участники выходят в любом порядке, комната живёт');
+}
+
+async function screen() {
+  const port = 17802;
+  const tone = process.env.TONE_APP && spawn(require('electron'), [process.env.TONE_APP, '--role=ext'], { stdio: 'ignore' });
+  const [a, b] = await Promise.all(['Аня', 'Боря'].map((n) => launch(n, port, { share: { preset: '1080p60', bitrates: {}, codec: process.env.CODEC || 'H264', audio: true } })));
+  await enter(a);
+  await enter(b);
+  await linked(a, 1);
+  // Движение на экране, иначе захват отдаёт кадры только при изменениях.
+  await a.app.evaluate(({ BrowserWindow }) => { const w = BrowserWindow.getAllWindows()[0]; w.setPosition(0, 0); w.setAlwaysOnTop(true); });
+  await a.page.evaluate(() => { // шум трудно сжать — похоже на динамичную игру
+    const c = document.createElement('canvas'); c.width = 380; c.height = 300; c.style.cssText = 'position:fixed;top:0;left:0;z-index:9;pointer-events:none'; document.body.append(c);
+    const x = c.getContext('2d'), n = Array.from({ length: 8 }, () => { const m = x.createImageData(380, 300); for (let i = 0; i < m.data.length; i++) m.data[i] = i % 4 === 3 ? 255 : Math.random() * 256; return m; });
+    let i = 0; const f = () => { x.putImageData(n[i++ % 8], 0, 0); requestAnimationFrame(f); }; f();
+  });
+  await a.page.click('#bScreen');
+  await a.page.waitForSelector('#sources button[aria-pressed=true]');
+  if (SHOTS) await a.page.screenshot({ path: path.join(SHOTS, 'picker.png') });
+  await a.page.click('#startShare');
+  await a.page.waitForSelector('#sharePanel:not([hidden])');
+  log('ok: показ начат', await a.page.evaluate(() => JSON.stringify({ v: debugApp.share.video.getSettings(), a: debugApp.share.audio?.getSettings().deviceId })));
+  const [view] = await Promise.all([b.app.waitForEvent('window'), li(b, 'Аня').locator('.watch').click()]);
+  await until('видео пошло', () => view.evaluate(() => document.getElementById('video').videoWidth));
+  const stat = () => b.page.evaluate(async () => { const v = [...debugApp.viewer.views.values()][0]; const o = {}; for (const r of (await v.link.pc.getStats()).values()) if (r.type === 'inbound-rtp') o[r.kind] = r; return o; });
+  await sleep(3000);
+  const s1 = await stat(); await sleep(8000); const s2 = await stat();
+  const dt = (s2.video.timestamp - s1.video.timestamp) / 1000;
+  const fps = (s2.video.framesDecoded - s1.video.framesDecoded) / dt;
+  const out = await a.page.evaluate(async () => { const l = [...debugApp.share.links.values()][0]; const st = await l.pc.getStats(); const src = [...st.values()].find((x) => x.type === 'media-source' && x.kind === 'video'); for (const r of st.values()) if (r.type === 'outbound-rtp' && r.kind === 'video') return { captureFps: src?.framesPerSecond, enc: r.encoderImplementation, hw: r.powerEfficientEncoder, limit: r.qualityLimitationReason, codec: st.get(r.codecId)?.mimeType, w: r.frameWidth, h: r.frameHeight, ms: Math.round((r.totalEncodeTime / r.framesEncoded) * 1000) }; });
+  log('   приём:', `${s2.video.frameWidth}x${s2.video.frameHeight} ${fps.toFixed(1)} к/с, ${(((s2.video.bytesReceived - s1.video.bytesReceived) * 8) / dt / 1e6).toFixed(1)} Мбит/с, подвисаний ${s2.video.freezeCount}, звук: уровень ${s2.audio?.audioLevel?.toFixed(4)}`);
+  log('   кодирование:', JSON.stringify(out));
+  assert.ok(s2.audio, 'нет звуковой дорожки');
+  if (tone) assert.ok(s2.audio.totalAudioEnergy > s1.audio.totalAudioEnergy, 'звук системы не дошёл');
+  assert.ok(fps > 40, `мало кадров: ${fps}`);
+  if (SHOTS) { await a.page.screenshot({ path: path.join(SHOTS, 'sharing.png') }); await view.mouse.move(50, 50); await view.screenshot({ path: path.join(SHOTS, 'viewer.png') }); }
+
+  await view.evaluate(() => { window.moveTo(0, 0); });
+  await view.click('#fs');
+  await until('полный экран', () => view.evaluate(() => !!document.fullscreenElement));
+  await view.click('#fs', { force: true });
+  await a.page.selectOption('#sharePanel .q', '720p30');
+  await until('смена качества на лету', async () => (await stat()).video.frameHeight <= 720);
+  log('ok: полный экран, смена качества на лету');
+  await b.page.evaluate(() => [...debugApp.viewer.views.values()][0].link.pc.close());
+  await until('показ восстановлен', async () => (await stat()).video?.framesDecoded > 10);
+  log('ok: показ восстановился после обрыва');
+  await a.page.click('#stopShare');
+  await until('окно просмотра закрылось', () => view.isClosed());
+  log('ok: окно просмотра закрылось вместе с показом');
+  tone && tone.kill();
+}
+
+(async () => {
+  const which = process.argv[2];
+  if (!which) { // сценарии независимы — запускаем одновременно
+    const codes = await Promise.all(['voice', 'screen'].map((n) => new Promise((r) => spawn(process.execPath, [__filename, n], { stdio: 'inherit' }).on('exit', r))));
+    process.exit(codes.some(Boolean) ? 1 : 0);
+  }
+  let code = 0;
+  const guard = setTimeout(() => { console.error('Превышено время'); for (const a of apps) kill(a); process.exit(1); }, 110000);
+  try { await { voice, screen }[which](); log(which, 'ПРОЙДЕН'); }
+  catch (e) { console.error(`${which} ПРОВАЛЕН:`, e.message); code = 1; }
+  clearTimeout(guard);
+  await Promise.all([...apps].map((a) => Promise.race([a.close().catch(() => {}), sleep(4000).then(() => { kill(a); })])));
+  await sleep(300);
+  for (const d of dirs) try { fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch (e) { console.error('не удалён', d, e.code); }
+  process.exit(code);
+})();

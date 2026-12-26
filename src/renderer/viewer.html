@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; media-src 'self' blob: mediastream:">
+<title>Демонстрация</title>
+<link rel="stylesheet" href="viewer.css">
+</head>
+<body>
+<video id="video" autoplay playsinline></video>
+<div id="status"></div>
+<div id="bar">
+  <span id="nick"></span>
+  <span id="stats"></span>
+  <label>Звук <input id="vol" type="range" min="0" max="100" aria-label="Громкость демонстрации"><output id="volOut"></output></label>
+  <button id="fs">На весь экран</button>
+</div>
+<script src="viewer.js"></script>
+</body>
+</html>

@@ -1,0 +1,15 @@
+'use strict';
+const { contextBridge, ipcRenderer } = require('electron');
+const call = (ch) => (arg) => ipcRenderer.invoke(ch, arg);
+contextBridge.exposeInMainWorld('shtab', {
+  init: call('init'),
+  saveSettings: call('settings'),
+  enter: call('enter'),
+  leave: call('leave'),
+  send: call('send'),
+  sources: call('sources'),
+  pick: call('pick'),
+  recordHotkey: call('record-hotkey'),
+  tray: call('tray'),
+  onEvent: (cb) => { ipcRenderer.on('event', (_e, m) => cb(m)); },
+});

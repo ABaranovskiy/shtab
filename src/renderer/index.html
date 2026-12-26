@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; media-src 'self' blob: mediastream:">
+<title>Штаб</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<svg hidden>
+  <symbol id="i-mic" viewBox="0 0 24 24"><path d="M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM6 11a6 6 0 0 0 12 0M12 17v4"/></symbol>
+  <symbol id="i-mic-off" viewBox="0 0 24 24"><path d="M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM6 11a6 6 0 0 0 12 0M12 17v4M4 4l16 16"/></symbol>
+  <symbol id="i-sound" viewBox="0 0 24 24"><path d="M4 14v-2a8 8 0 0 1 16 0v2M4 14h3v6H5a1 1 0 0 1-1-1zM20 14h-3v6h2a1 1 0 0 0 1-1z"/></symbol>
+  <symbol id="i-sound-off" viewBox="0 0 24 24"><path d="M4 14v-2a8 8 0 0 1 16 0v2M4 14h3v6H5a1 1 0 0 1-1-1zM20 14h-3v6h2a1 1 0 0 0 1-1zM4 4l16 16"/></symbol>
+  <symbol id="i-screen" viewBox="0 0 24 24"><path d="M3 5h18v11H3zM8 20h8M12 16v4"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10M14 7a2 2 0 1 0 4 0 2 2 0 1 0-4 0M6 17a2 2 0 1 0 4 0 2 2 0 1 0-4 0"/></symbol>
+  <symbol id="i-leave" viewBox="0 0 24 24"><path d="M14 4h5v16h-5M10 8l-4 4 4 4M6 12h9"/></symbol>
+</svg>
+
+<main id="start">
+  <h1>Штаб</h1>
+  <form id="enterForm">
+    <label class="field">Никнейм<input id="nick" maxlength="24" autocomplete="off" spellcheck="false" required></label>
+    <button class="primary" id="enterBtn">Подключиться</button>
+    <p class="error" id="enterError" role="alert"></p>
+    <details>
+      <summary>Не находит друзей?</summary>
+      <label class="field">Radmin-IP любого, кто уже в комнате<input id="friendIp" placeholder="26.x.x.x" autocomplete="off" spellcheck="false"></label>
+    </details>
+  </form>
+  <button class="link" id="startSettings">Настройки</button>
+</main>
+
+<main id="room" hidden>
+  <header>
+    <div id="roomStatus" role="status"></div>
+  </header>
+  <ul id="people"></ul>
+  <p id="alone">Пока никого нет. Друзьям достаточно нажать «Подключиться».</p>
+  <section id="sharePanel" hidden>
+    <div class="row"><strong>Вы показываете экран</strong><span id="viewers"></span></div>
+    <div data-quality></div>
+    <button id="stopShare" class="danger">Остановить показ</button>
+  </section>
+  <nav>
+    <button id="bMic"><svg><use href="#i-mic"/></svg></button>
+    <button id="bDeaf"><svg><use href="#i-sound"/></svg></button>
+    <button id="bScreen" title="Показать экран" aria-label="Показать экран"><svg><use href="#i-screen"/></svg></button>
+    <button id="bGear" title="Настройки" aria-label="Настройки"><svg><use href="#i-gear"/></svg></button>
+    <button id="bLeave" title="Выйти из комнаты" aria-label="Выйти из комнаты"><svg><use href="#i-leave"/></svg></button>
+  </nav>
+</main>
+
+<dialog id="picker">
+  <h2>Показать экран</h2>
+  <div class="tabs" role="tablist">
+    <button type="button" role="tab" id="tabScreens">Экраны</button>
+    <button type="button" role="tab" id="tabWindows">Окна</button>
+  </div>
+  <div id="sources"></div>
+  <div data-quality></div>
+  <label class="check"><input type="checkbox" id="shareAudio"> Передавать звук компьютера</label>
+  <div class="actions"><button type="button" data-close>Отмена</button><button type="button" class="primary" id="startShare" disabled>Начать показ</button></div>
+</dialog>
+
+<dialog id="settings">
+  <h2>Настройки</h2>
+  <label class="field">Микрофон<select id="sMic"></select></label>
+  <div id="micLevel" aria-hidden="true"><i></i></div>
+  <label class="field">Вывод звука<select id="sOut"></select></label>
+  <label class="check"><input type="checkbox" id="sAec"> Эхоподавление</label>
+  <label class="check"><input type="checkbox" id="sNs"> Шумоподавление</label>
+  <label class="check"><input type="checkbox" id="sAgc"> Автоусиление микрофона</label>
+  <h3>Передача голоса</h3>
+  <label class="check"><input type="radio" name="mode" value="voice"> Микрофон всегда включён</label>
+  <label class="check"><input type="radio" name="mode" value="ptt"> Говорить по нажатию клавиши</label>
+  <h3>Клавиши (работают поверх игр)</h3>
+  <div class="hk"><span>Говорить</span><button type="button" data-hk="ptt"></button><button type="button" data-hkx="ptt" aria-label="Убрать клавишу">✕</button></div>
+  <div class="hk"><span>Микрофон вкл/выкл</span><button type="button" data-hk="mute"></button><button type="button" data-hkx="mute" aria-label="Убрать клавишу">✕</button></div>
+  <div class="hk"><span>Звук вкл/выкл</span><button type="button" data-hk="deafen"></button><button type="button" data-hkx="deafen" aria-label="Убрать клавишу">✕</button></div>
+  <h3>Окно</h3>
+  <label class="check"><input type="checkbox" id="sTray"> При закрытии сворачивать в трей</label>
+  <div class="actions"><span id="version"></span><button type="button" class="primary" data-close>Готово</button></div>
+</dialog>
+
+<div id="toast" role="status" popover="manual"></div>
+<template id="personTpl">
+  <li>
+    <div class="row">
+      <span class="dot"></span><span class="nick"></span><span class="flags"></span>
+      <button class="watch">Смотреть</button>
+    </div>
+    <div class="vol">
+      <button class="pmute" title="Заглушить у себя"><svg><use href="#i-sound"/></svg></button>
+      <input type="range" min="0" max="200" step="5"><output></output>
+    </div>
+  </li>
+</template>
+<script type="module" src="app.js"></script>
+</body>
+</html>

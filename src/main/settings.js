@@ -1,0 +1,47 @@
+'use strict';
+const fs = require('fs');
+const path = require('path');
+
+const DEFAULTS = {
+  nick: '', port: 7777,
+  known: [], // адреса друзей: спрашиваем их напрямую, если широковещательный поиск не сработал
+  mic: null, out: null, // {id, label}
+  aec: true, ns: true, agc: true,
+  inputMode: 'voice', // 'voice' | 'ptt'
+  hotkeys: { ptt: null, mute: null, deafen: null },
+  volumes: {}, // ник в нижнем регистре -> {v: 0..2, m: bool, s: громкость демонстрации 0..1}
+  share: { preset: '1080p60', bitrates: {}, codec: 'H264', audio: true },
+  closeToTray: true,
+};
+
+class Settings {
+  // legacyDir — папка прежнего названия программы (Lanline), откуда один раз переносим настройки.
+  constructor(dir, legacyDir) {
+    this.file = path.join(dir, 'settings.json');
+    const legacy = legacyDir && path.join(legacyDir, 'settings.json');
+    const from = !fs.existsSync(this.file) && legacy ? legacy : this.file;
+    this.data = structuredClone(DEFAULTS);
+    try {
+      const saved = JSON.parse(fs.readFileSync(from, 'utf8'));
+      for (const k of Object.keys(DEFAULTS)) if (k in saved) this.data[k] = saved[k];
+      if (saved.lastHost && !this.data.known.length) this.data.known = [saved.lastHost];
+      if (from === legacy) this.flush();
+    } catch { /* первый запуск или повреждённый файл */ }
+  }
+
+  patch(p) {
+    for (const k of Object.keys(p)) if (k in DEFAULTS) this.data[k] = p[k];
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => this.flush(), 300);
+  }
+
+  flush() {
+    clearTimeout(this.timer);
+    try {
+      fs.writeFileSync(this.file + '.tmp', JSON.stringify(this.data, null, 2));
+      fs.renameSync(this.file + '.tmp', this.file);
+    } catch (e) { console.error('Не удалось сохранить настройки:', e.message); }
+  }
+}
+
+module.exports = { Settings };
