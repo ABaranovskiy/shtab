@@ -4,6 +4,7 @@ const path = require('path');
 const { pathToFileURL } = require('url');
 const { Room } = require('./room');
 const { radminInterfaces } = require('./discovery');
+const { radminOff } = require('./radmin');
 const { Settings } = require('./settings');
 const { Updater } = require('./updater');
 const pkg = require('../../package.json');
@@ -87,6 +88,8 @@ async function leaveRoom() {
 async function enterRoom({ nick, state }) {
   await leaveRoom();
   if (!radminInterfaces().length) throw new Error('Radmin VPN не найден. Включите его и попробуйте снова');
+  // Копиям с --profile (проверка на одном ПК) сеть не нужна.
+  if (!profile && await radminOff()) throw new Error('Radmin VPN не в сети. Откройте его, нажмите кнопку питания и попробуйте снова');
   const r = new Room({ port: settings.data.port, nick, state, known: settings.data.known });
   room = r;
   const live = (fn) => (x) => { if (room === r) fn(x); };
