@@ -5,6 +5,8 @@ const { pathToFileURL } = require('url');
 const { Room } = require('./room');
 const { radminInterfaces } = require('./discovery');
 const { Settings } = require('./settings');
+const { Updater } = require('./updater');
+const pkg = require('../../package.json');
 
 // --profile=имя: отдельные настройки и второй экземпляр на том же ПК (для проверки).
 const profile = process.argv.find((a) => a.startsWith('--profile='))?.slice(10).replace(/[^\w-]/g, '');
@@ -27,7 +29,7 @@ const RENDERER = path.join(__dirname, '..', 'renderer');
 const ICON = path.join(__dirname, '..', '..', 'assets', 'icon.png');
 protocol.registerSchemesAsPrivileged([{ scheme: 'shtab', privileges: { standard: true, secure: true, supportFetchAPI: true } }]);
 
-let win, tray, settings, hotkeys, room, blocker;
+let win, tray, settings, hotkeys, room, blocker, updater;
 let quitting = false;
 let pickedSource = null;
 let trayState = { inRoom: false, muted: false, deafened: false };
@@ -124,6 +126,12 @@ function setupIpc() {
   // Ошибку возвращаем значением: Electron добавляет к исключениям служебный английский текст.
   handle('enter', (o) => enterRoom(o).then((welcome) => ({ welcome }), (e) => ({ error: e.message })));
   handle('leave', leaveRoom);
+  handle('update-state', () => updater.state);
+  handle('update', async () => {
+    if (updater.state.status !== 'ready') return updater.download();
+    if (await updater.apply(process.ppid, process.argv.slice(1))) app.quit();
+    return undefined;
+  });
   handle('send', (m) => { room?.send(m); });
   handle('sources', async () => (await desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 320, height: 180 } }))
     .map((s, _i, all) => ({ id: s.id, name: sourceName(s, all), thumb: s.thumbnail.isEmpty() ? null : s.thumbnail.toDataURL() })));
@@ -167,6 +175,13 @@ app.whenReady().then(() => {
     hotkeys = new Hotkeys((action, down) => emit('hotkey', { action, down }));
     applyHotkeys();
   } catch (e) { console.error('Глобальные клавиши недоступны:', e.message); }
+
+  updater = new Updater({
+    ...pkg.update, current: app.getVersion(), exe: process.env.PORTABLE_EXECUTABLE_FILE,
+    fetch: (url, o) => net.fetch(url, o), onState: (s) => emit('update', s),
+  });
+  updater.check();
+  setInterval(() => updater.check(), 6 * 3600 * 1000);
 
   setupIpc();
   createWindow();

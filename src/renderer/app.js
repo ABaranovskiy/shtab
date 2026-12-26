@@ -424,8 +424,25 @@ $('bMic').onclick = toggleMute;
 $('bDeaf').onclick = toggleDeafen;
 $('bLeave').onclick = leave;
 
+// ---------- Обновление ----------
+let updateWanted = false;
+function renderUpdate(u) {
+  const box = $('update'), b = box.querySelector('button');
+  box.hidden = u.status === 'none';
+  box.querySelector('span').textContent = u.error ? `Не удалось обновить: ${u.error}`
+    : u.status === 'downloading' ? `Загружаем версию ${u.version}: ${u.percent}%`
+      : u.status === 'ready' ? `Версия ${u.version} загружена` : `Вышла версия ${u.version}`;
+  b.hidden = u.status === 'downloading';
+  b.textContent = u.status === 'ready' ? 'Перезапустить' : u.error ? 'Повторить' : 'Обновить';
+  // Вне комнаты перезапускаемся сразу, в комнате разговор не прерываем — ждём нажатия.
+  if (u.status === 'ready' && updateWanted && !me && !early) api.update();
+}
+$('update').querySelector('button').onclick = () => { updateWanted = true; api.update(); };
+api.updateState().then(renderUpdate);
+
 // ---------- События главного процесса ----------
 api.onEvent(({ type, data }) => {
+  if (type === 'update') return renderUpdate(data);
   if (type === 'hotkey') {
     if (data.action === 'ptt') onPtt(data.down);
     else if (data.down && me) (data.action === 'mute' ? toggleMute : toggleDeafen)();
