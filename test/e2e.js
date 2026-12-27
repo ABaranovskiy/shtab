@@ -1,8 +1,9 @@
 'use strict';
-// Проверка на настоящих экземплярах приложения. node test/e2e.js [voice|screen|extras] [путь к exe]
+// Проверка на настоящих экземплярах приложения. node test/e2e.js [voice|screen|extras|badnet] [путь к exe]
 const { _electron } = require('playwright-core');
 const { spawn } = require('child_process');
 const assert = require('node:assert');
+const { BadNet } = require('./badnet');
 const fs = require('fs'), os = require('os'), path = require('path');
 
 const ROOT = path.join(__dirname, '..');
@@ -50,6 +51,21 @@ const maxLevel = (c, nick) => c.page.evaluate(async (k) => {
   return m;
 }, nick);
 const li = (c, nick) => c.page.locator('#people li', { has: c.page.locator('.nick', { hasText: nick }) });
+
+// Вставляет в чат снимок с шумом (плохо сжимается) и отправляет.
+async function pasteImage(c, w, h) {
+  await c.page.evaluate(async ([W, H]) => {
+    const cv = new OffscreenCanvas(W, H), x = cv.getContext('2d'), m = x.createImageData(W, H);
+    for (let i = 0; i < m.data.length; i++) m.data[i] = i % 4 === 3 ? 255 : Math.random() * 256;
+    x.putImageData(m, 0, 0);
+    const dt = new DataTransfer();
+    dt.items.add(new File([await cv.convertToBlob()], 'shot.png', { type: 'image/png' }));
+    document.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+  }, [w, h]);
+  await c.page.waitForSelector('#attach:not([hidden])');
+  await c.page.press('#chatInput', 'Enter');
+}
+const gotImage = (c, w) => c.page.evaluate((k) => [...document.querySelectorAll('#chatList li:not(.own) img')].some((i) => i.naturalWidth === k), w);
 
 async function voice() {
   const port = 17801;
@@ -108,7 +124,7 @@ async function voice() {
   log('ok: голос восстановился после обрыва, громкость сохранилась');
 
   process.kill(a.app.pid); apps.delete(a.app);
-  await until('связь восстановлена без хоста', async () => (await Promise.all([b, c].map((x) => x.page.evaluate(() => [...debugApp.people.values()].map((p) => p.nick).includes('Аня') === false && document.getElementById('roomStatus').textContent === '')))).every(Boolean), 30000);
+  await until('связь восстановлена без хоста', async () => (await Promise.all([b, c].map((x) => x.page.evaluate(() => [...debugApp.people.values()].map((p) => p.nick).includes('Аня') === false && document.getElementById('roomStatus').textContent === '')))).every(Boolean), 60000);
   await hears(b, 'Вова'); await hears(c, 'Боря');
   assert.ok(await b.page.evaluate(() => !document.getElementById('room').hidden));
   log('ok: хост упал, комнату подхватил другой участник');
@@ -214,6 +230,14 @@ async function extras() {
   assert.equal(await b.page.locator('#chatList p b').count(), 0, 'сообщение стало разметкой');
   if (SHOTS) await b.page.screenshot({ path: path.join(SHOTS, 'chat.png') });
   log('ok: чат, ссылки, счётчик непрочитанных');
+  await pasteImage(a, 1920, 1080);
+  await until('картинка дошла', () => gotImage(b, 1920));
+  await until('отправка подтверждена', async () => (await a.page.textContent('#chatList li.own small')) === '');
+  const [pic] = await Promise.all([b.app.waitForEvent('window'), b.page.click('#chatList img')]);
+  await until('картинка открылась в окне', () => pic.evaluate(() => document.getElementById('img').naturalWidth === 1920));
+  if (SHOTS) { await b.page.screenshot({ path: path.join(SHOTS, 'chat-image.png') }); await pic.screenshot({ path: path.join(SHOTS, 'image.png') }); }
+  await pic.close();
+  log('ok: снимок экрана в чате');
 
   const level = (db) => a.page.locator('#sVad').fill(String(db));
   await a.page.click('#bGear');
@@ -245,15 +269,57 @@ async function extras() {
   log('ok: автозапуск в трей и автовход с выключенным микрофоном');
 }
 
+// Обрывы и потери у одного участника. MEASURE=1 — только измерить, не проверять.
+async function badnet() {
+  const check = (ok, what) => { if (process.env.MEASURE) log(ok ? '   +' : '   ПЛОХО:', what); else assert.ok(ok, what); };
+  const net = new BadNet(ip);
+  const port = Number(process.env.PORT) || 17804;
+  const [a, b] = await Promise.all(['Аня', 'Боря'].map((n) => launch(n, port)));
+  for (const c of [a, b]) { await net.attach(c); await enter(c); }
+  await Promise.all([a, b].map((x) => linked(x, 1)));
+  await a.page.evaluate(() => { window.gone = 0; setInterval(() => { if (!debugApp.people.size) window.gone++; }, 100); });
+  const inbound = (c) => c.page.evaluate(async () => { const l = [...debugApp.mesh.peers.values()][0]?.link; if (!l) return null; for (const r of (await l.pc.getStats()).values()) if (r.type === 'inbound-rtp') return { got: r.packetsReceived, bytes: r.bytesReceived, bad: r.concealedSamples, all: r.totalSamplesReceived, t: r.timestamp }; return null; });
+  // Голос идёт, когда пакеты приходят подряд в обе стороны.
+  const flows = async (c) => { const x = await inbound(c); await sleep(300); const y = await inbound(c); return x && y && y.got - x.got > 5; };
+  await until('голос пошёл', async () => (await flows(a)) && flows(b));
+  log('ok: соединены через плохую сеть');
+
+  for (const sec of [8, 25]) {
+    await a.page.evaluate(() => { window.gone = 0; });
+    await net.outage(b, true);
+    await sleep(sec * 1000);
+    await net.outage(b, false);
+    const t = performance.now();
+    await until('голос вернулся', async () => (await Promise.all([flows(a), flows(b)])).every(Boolean), 40000);
+    const back = (performance.now() - t) / 1000;
+    check(back < 10, `обрыв ${sec} с: голос вернулся через ${back.toFixed(1)} с`);
+    check(!(await a.page.evaluate(() => window.gone)), `обрыв ${sec} с: участник остался в списке`);
+    log(`ok: обрыв ${sec} с, голос вернулся через ${back.toFixed(1)} с`);
+    await sleep(3000);
+  }
+
+  net.loss = 0.2;
+  await sleep(3000);
+  const x = await inbound(a); await sleep(10000); const y = await inbound(a);
+  const lost = (y.bad - x.bad) / (y.all - x.all);
+  log(`   потери 20%: испорчено ${(lost * 100).toFixed(1)}% звука, ${(((y.bytes - x.bytes) * 8) / (y.t - x.t)).toFixed(0)} кбит/с`);
+  check(lost < 0.1, 'при потерях 20% голос слышен почти целиком');
+  const t = performance.now();
+  await pasteImage(a, 480, 270);
+  await until('картинка дошла при потерях', () => gotImage(b, 480), 30000);
+  log(`ok: картинка дошла при потерях 20% за ${((performance.now() - t) / 1000).toFixed(1)} с`);
+  await net.close();
+}
+
 (async () => {
   const which = process.argv[2];
   if (!which) { // сценарии независимы — запускаем одновременно
-    const codes = await Promise.all(['voice', 'screen', 'extras'].map((n) => new Promise((r) => spawn(process.execPath, [__filename, n], { stdio: 'inherit' }).on('exit', r))));
+    const codes = await Promise.all(['voice', 'screen', 'extras', 'badnet'].map((n) => new Promise((r) => spawn(process.execPath, [__filename, n], { stdio: 'inherit' }).on('exit', r))));
     process.exit(codes.some(Boolean) ? 1 : 0);
   }
   let code = 0;
   const guard = setTimeout(() => { console.error('Превышено время'); for (const a of apps) kill(a); process.exit(1); }, 110000);
-  try { await { voice, screen, extras }[which](); log(which, 'ПРОЙДЕН'); }
+  try { await { voice, screen, extras, badnet }[which](); log(which, 'ПРОЙДЕН'); }
   catch (e) { console.error(`${which} ПРОВАЛЕН:`, e.message); code = 1; }
   clearTimeout(guard);
   await Promise.all([...apps].map((a) => Promise.race([a.close().catch(() => {}), sleep(4000).then(() => { kill(a); })])));

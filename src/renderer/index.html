@@ -2,7 +2,7 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; media-src 'self' blob: mediastream:">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob: mediastream:">
 <title>Штаб</title>
 <link rel="stylesheet" href="style.css">
 </head>
@@ -15,6 +15,7 @@
   <symbol id="i-screen" viewBox="0 0 24 24"><path d="M3 5h18v11H3zM8 20h8M12 16v4"/></symbol>
   <symbol id="i-gear" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10M14 7a2 2 0 1 0 4 0 2 2 0 1 0-4 0M6 17a2 2 0 1 0 4 0 2 2 0 1 0-4 0"/></symbol>
   <symbol id="i-leave" viewBox="0 0 24 24"><path d="M14 4h5v16h-5M10 8l-4 4 4 4M6 12h9"/></symbol>
+  <symbol id="i-image" viewBox="0 0 24 24"><path d="M4 5h16v14H4zM4 16l5-5 4 4 2-2 5 5M15 9h.01"/></symbol>
   <symbol id="i-chat" viewBox="0 0 24 24"><path d="M4 5h16v11h-9l-4 4v-4H4zM8 9h8M8 12h5"/></symbol>
 </svg>
 
@@ -47,7 +48,8 @@
   </section>
   <section id="chat" aria-label="Чат" hidden>
     <ol id="chatList" aria-live="polite"></ol>
-    <form id="chatForm"><textarea id="chatInput" rows="1" placeholder="Сообщение" aria-label="Сообщение"></textarea><button class="primary">Отправить</button></form>
+    <div id="attach" hidden><img alt="Картинка к отправке"><span>Отправить картинку?</span><button type="button" aria-label="Убрать картинку">✕</button></div>
+    <form id="chatForm"><button type="button" id="pickImage" title="Картинка из файла. Снимок экрана: Win+Shift+S, затем Ctrl+V" aria-label="Выбрать картинку"><svg><use href="#i-image"/></svg></button><input type="file" id="imageFile" accept="image/*" hidden><textarea id="chatInput" rows="1" placeholder="Сообщение или Ctrl+V" aria-label="Сообщение"></textarea><button class="primary">Отправить</button></form>
   </section>
   <nav>
     <button id="bMic"><svg><use href="#i-mic"/></svg></button>

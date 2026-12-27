@@ -2,7 +2,23 @@
 import { Link } from './link.js';
 
 const CONNECT_MS = 9000;
-const LOST_MS = 4000;
+const CONNECT_MAX_MS = 25000; // на медленной сети даём каждой следующей попытке больше времени
+// Прерванное соединение оживает само, как только пойдут пакеты. Новое строить дольше, поэтому не спешим.
+const LOST_MS = 12000;
+const BITRATE = 64000, BITRATE_BAD = 32000;
+
+// RED: в каждом пакете есть копия предыдущего, поэтому одиночные потери не слышны.
+function preferRed(transceiver) {
+  const { codecs } = RTCRtpReceiver.getCapabilities('audio');
+  const red = codecs.filter((c) => c.mimeType.toLowerCase() === 'audio/red');
+  if (red.length) transceiver.setCodecPreferences([...red, ...codecs.filter((c) => !red.includes(c))]);
+}
+async function tune(sender, maxBitrate) {
+  const params = sender.getParameters();
+  if (!params.encodings[0]) return;
+  Object.assign(params.encodings[0], { maxBitrate, priority: 'high', networkPriority: 'high' });
+  await sender.setParameters(params).catch(() => {});
+}
 
 export class VoiceMesh {
   constructor({ send, onTrack, onDrop, onChange }) {
@@ -21,7 +37,7 @@ export class VoiceMesh {
 
   add(id) {
     if (this.peers.has(id)) return;
-    this.peers.set(id, { link: null, asked: Date.now() });
+    this.peers.set(id, { link: null, asked: Date.now(), rate: BITRATE, tries: 0 });
     if (this.myId < id) this._build(id);
   }
 
@@ -34,6 +50,15 @@ export class VoiceMesh {
   }
 
   clear() { for (const id of [...this.peers.keys()]) this.remove(id); }
+
+  // Связь была и прервалась (а не устанавливается впервые).
+  interrupted(id) { const p = this.peers.get(id); return !!p?.had && !p.link?.ok; }
+
+  // Собеседник закрыл соединение сам, а не пропал.
+  hungUp(id) {
+    const pc = this.peers.get(id)?.link?.pc;
+    return !!pc && pc.connectionState !== 'closed' && pc.getTransceivers()[0]?.sender.transport?.state === 'closed';
+  }
 
   connected(id) { return !!this.peers.get(id)?.link?.ok; }
 
@@ -52,10 +77,14 @@ export class VoiceMesh {
     if (h.length > 6) h.shift();
     const a = h[0], b = h[h.length - 1];
     const lost = Math.max(0, b.lost - a.lost), total = lost + b.got - a.got;
+    const lossOut = Math.round((h.reduce((s, x) => s + x.out, 0) / h.length) * 100);
+    // Большие потери часто значат, что канал забит: шлём меньше.
+    const rate = lossOut >= 5 ? BITRATE_BAD : lossOut <= 2 ? BITRATE : p.rate;
+    if (rate !== p.rate) { p.rate = rate; tune(link.pc.getTransceivers()[0].sender, rate); }
     return {
       rtt: pair?.currentRoundTripTime === undefined ? null : Math.round(pair.currentRoundTripTime * 1000),
       lossIn: total > 0 ? Math.round((lost / total) * 100) : 0,
-      lossOut: Math.round((h.reduce((s, x) => s + x.out, 0) / h.length) * 100),
+      lossOut,
     };
   }
 
@@ -76,10 +105,11 @@ export class VoiceMesh {
 
   _build(id) {
     const link = this._link(id, crypto.randomUUID());
-    link.pc.addTransceiver(this.track || 'audio', {
+    const t = link.pc.addTransceiver(this.track || 'audio', {
       direction: 'sendrecv',
-      sendEncodings: [{ maxBitrate: 64000, priority: 'high', networkPriority: 'high' }],
+      sendEncodings: [{ maxBitrate: this.peers.get(id).rate, priority: 'high', networkPriority: 'high' }],
     });
+    preferRed(t);
     link.offer();
   }
 
@@ -87,20 +117,22 @@ export class VoiceMesh {
     const p = this.peers.get(id);
     if (!p || !this.online) return;
     p.asked = Date.now();
+    p.tries++;
     if (this.myId < id) this._build(id); else this.sendTo(id, { k: 'voice', need: true });
   }
 
   _watch() {
     if (!this.online) return;
     for (const [id, p] of this.peers) {
-      if (p.link?.ok) { p.wasOk = true; continue; }
-      const limit = p.wasOk ? LOST_MS : CONNECT_MS;
+      if (p.link?.ok) { p.wasOk = p.had = true; p.tries = 0; continue; }
+      const dead = p.link?.pc.connectionState === 'closed';
+      const limit = dead ? 0 : p.wasOk ? LOST_MS : Math.min(CONNECT_MS * 1.5 ** p.tries, CONNECT_MAX_MS);
       if ((p.link?.downFor ?? Infinity) > limit && Date.now() - p.asked > limit) this._repair(id);
     }
   }
 
   async receive(id, d) {
-    if (!this.peers.has(id)) this.peers.set(id, { link: null, asked: Date.now() });
+    if (!this.peers.has(id)) this.peers.set(id, { link: null, asked: Date.now(), rate: BITRATE, tries: 0 });
     const p = this.peers.get(id);
     if (d.need) {
       if (this.myId < id && (!p.link || p.link.downFor > 2000 || (p.link.ok && Date.now() - p.link.since > 3000))) this._build(id);
@@ -111,11 +143,8 @@ export class VoiceMesh {
         const t = pc.getTransceivers()[0];
         t.direction = 'sendrecv';
         await t.sender.replaceTrack(this.track);
-        const params = t.sender.getParameters();
-        if (params.encodings[0]) {
-          Object.assign(params.encodings[0], { maxBitrate: 64000, priority: 'high', networkPriority: 'high' });
-          await t.sender.setParameters(params).catch(() => {});
-        }
+        preferRed(t);
+        await tune(t.sender, p.rate);
       });
     } else if (p.link?.sid === d.sid) {
       p.link.receive(d);

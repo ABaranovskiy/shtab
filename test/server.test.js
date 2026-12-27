@@ -60,6 +60,21 @@ test('пропавший участник удаляется после пауз
   a.close(true); await s.close();
 });
 
+test('пропавшие не считаются, а перезапущенная программа сразу заменяет прежнюю запись', async () => {
+  const s = await startServer(0, { ...opts, graceMs: 60000 });
+  const a = mk(s.port, 'A'), b = mk(s.port, 'B');
+  await a.connect(); await b.connect();
+  b.closed = true; b.ws.terminate();
+  await until(() => s.count() === 1);
+  assert.ok(!a.log.some((m) => m.t === 'leave'));
+  const again = mk(s.port, 'B');
+  const w = await again.connect();
+  assert.equal(w.you.nick, 'B');
+  assert.deepEqual(w.peers.map((p) => p.id), [a.id]);
+  await until(() => a.log.find((m) => m.t === 'leave' && m.id === b.id));
+  a.close(true); again.close(true); await s.close();
+});
+
 test('закрытие комнаты, отказ при заполнении, чужой token, Origin', async () => {
   const s = await startServer(0, opts);
   const all = Array.from({ length: MAX_PEERS }, (_, i) => mk(s.port, 'P' + i));

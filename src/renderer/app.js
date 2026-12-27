@@ -3,6 +3,7 @@ import { VoiceMesh } from './voice.js';
 import { ScreenShare, ScreenViewer, PRESETS, CODECS, PRIORITIES, bitrateOf } from './screen.js';
 import { Sounds } from './sounds.js';
 import { Chat } from './chat.js';
+import { Images, shrink } from './images.js';
 
 const $ = (id) => document.getElementById(id);
 const api = window.shtab;
@@ -17,6 +18,7 @@ let me = null; // {id, nick} пока в комнате
 let online = false;
 let muted = false, deafened = false, pttDown = false, pttTimer;
 let dropTimers = new Map();
+const RETURN_MS = 45000; // столько ждём пропавшего, прежде чем убрать из списка
 
 const signal = (to, data) => { if (online) api.send({ t: 'signal', to, data }); };
 const mesh = new VoiceMesh({
@@ -203,6 +205,7 @@ function leaveUi(reason) {
   if (!me) return;
   sounds.play('leave');
   chat.clear();
+  images.clear();
   viewer.clear();
   share.stop(true);
   mesh.clear();
@@ -227,12 +230,23 @@ function onWelcome(w, first) {
   const present = new Set(w.peers.map((p) => p.id));
   w.peers.forEach((p) => onPeer(p, first));
   // После перезапуска связи остальные могли ещё не вернуться — не рвём с ними голос сразу.
-  for (const id of people.keys()) if (!present.has(id) && !dropTimers.has(id)) dropTimers.set(id, setTimeout(onLeave, 15000, id));
+  for (const id of people.keys()) if (!present.has(id) && !dropTimers.has(id)) waitFor(id);
+}
+// Сервер участника потерял. Голос идёт напрямую: пока он есть, человек на месте.
+function waitFor(id, until = Date.now() + RETURN_MS) {
+  clearTimeout(dropTimers.get(id));
+  dropTimers.set(id, setTimeout(() => {
+    if (mesh.connected(id)) waitFor(id);
+    else if (mesh.hungUp(id) || Date.now() > until) onLeave(id);
+    else waitFor(id, until);
+  }, 1000));
 }
 function onPeer(p, quiet) {
   clearTimeout(dropTimers.get(p.id));
   dropTimers.delete(p.id);
   const old = people.get(p.id);
+  // Перезапустился после сбоя: его прежнюю запись больше не ждём.
+  if (!old) for (const x of [...people.values()]) if (dropTimers.has(x.id) && !mesh.connected(x.id) && x.nick.toLowerCase() === p.nick.toLowerCase()) onLeave(x.id);
   if (!old && !quiet) friendSound('join');
   if (old && p.state.share && !old.state.share) friendSound('share');
   if (old) Object.assign(old, p); else people.set(p.id, { ...p });
@@ -241,6 +255,7 @@ function onPeer(p, quiet) {
   renderPeople();
 }
 function onLeave(id) {
+  clearTimeout(dropTimers.get(id));
   dropTimers.delete(id);
   const p = people.get(id);
   if (!p) return;
@@ -248,6 +263,7 @@ function onLeave(id) {
   people.delete(id);
   mesh.remove(id);
   share.drop(id);
+  images.drop(id);
   viewer.close(id);
   p.el?.remove();
   renderPeople();
@@ -288,7 +304,7 @@ function renderPeople() {
     const el = row(p);
     el.querySelector('.nick').textContent = p.nick;
     const flags = [];
-    if (p.self) flags.push('вы'); else if (!mesh.connected(p.id)) flags.push('соединение…');
+    if (p.self) flags.push('вы'); else if (!mesh.connected(p.id)) flags.push(mesh.interrupted(p.id) ? 'связь прервалась, ждём…' : 'соединение…');
     if (p.state.muted) flags.push(flagIcon('mic-off', 'Микрофон выключен'));
     if (p.state.deafened) flags.push(flagIcon('sound-off', 'Звук выключен'));
     el.querySelector('.flags').replaceChildren(...flags);
@@ -346,13 +362,22 @@ setInterval(async () => {
 }, 2000);
 
 // ---------- Чат ----------
+const images = new Images({
+  send: signal,
+  onImage: async (from, blob) => { const nick = people.get(from)?.nick; if (nick && await chat.receiveImage(nick, blob)) friendSound('chat'); },
+});
 const chat = new Chat({
-  panel: $('chat'), list: $('chatList'), form: $('chatForm'), input: $('chatInput'),
+  panel: $('chat'), list: $('chatList'), form: $('chatForm'), input: $('chatInput'), attach: $('attach'),
   openLink: (url) => api.openLink(url),
   send: (text) => {
     if (!online) { toast('Связь восстанавливается, отправьте чуть позже'); return false; }
     for (const id of people.keys()) signal(id, { k: 'chat', text }); // версии до 0.4.0 такие сообщения пропускают
     return true;
+  },
+  sendImage: (blob) => {
+    if (!online) { toast('Связь восстанавливается, отправьте чуть позже'); return false; }
+    return Promise.all([...people.values()].map(async (p) => ((await images.send(p.id, blob, () => people.has(p.id))) || !people.has(p.id) ? null : p.nick)))
+      .then((r) => r.filter(Boolean));
   },
   onChange: () => {
     $('room').classList.toggle('chatting', chat.opened);
@@ -363,6 +388,26 @@ const chat = new Chat({
   },
 });
 $('bChat').onclick = () => chat.toggle();
+async function attachImage(files) {
+  const file = [...files].find((f) => f.type.startsWith('image/'));
+  if (!file || !me) return false;
+  if (!chat.opened) chat.toggle(true);
+  try {
+    const blob = await shrink(file);
+    if (me) chat.setImage(blob);
+  } catch (e) { console.error('image', e.message); toast('Не удалось открыть картинку'); }
+  return true;
+}
+// Снимок экрана: Win+Shift+S, затем Ctrl+V в любом месте комнаты.
+addEventListener('paste', (e) => {
+  if (!me || document.querySelector('dialog[open]')) return;
+  if ([...e.clipboardData.files].some((f) => f.type.startsWith('image/'))) { e.preventDefault(); attachImage(e.clipboardData.files); }
+});
+addEventListener('dragover', (e) => { e.preventDefault(); $('room').classList.add('drop'); });
+addEventListener('dragleave', (e) => { if (!e.relatedTarget) $('room').classList.remove('drop'); });
+addEventListener('drop', (e) => { e.preventDefault(); $('room').classList.remove('drop'); attachImage(e.dataTransfer.files); });
+$('pickImage').onclick = () => $('imageFile').click();
+$('imageFile').onchange = () => { attachImage($('imageFile').files); $('imageFile').value = ''; };
 
 // ---------- Демонстрация ----------
 function buildQuality(root) {
@@ -570,10 +615,11 @@ function onRoomEvent({ type, data }) {
   else if (type === 'message') {
     if (data.t === 'welcome') onWelcome(data);
     else if (data.t === 'peer') onPeer(data.peer);
-    else if (data.t === 'leave') onLeave(data.id);
+    else if (data.t === 'leave') { if (data.lost && mesh.connected(data.id)) waitFor(data.id); else onLeave(data.id); }
     else if (data.t === 'signal' && data.data) {
       const d = data.data;
       if (d.k === 'voice') mesh.receive(data.from, d);
+      else if (d.k === 'image') { if (people.has(data.from)) images.receive(data.from, d); }
       else if (d.k === 'chat') { const p = people.get(data.from); if (p && chat.receive(p.nick, d.text)) friendSound('chat'); }
       else if (d.k === 'screen') (d.role === 'viewer' ? share : viewer).receive(data.from, d);
     }
@@ -585,4 +631,4 @@ $('nick').oninput = stopAutoEnter; // ник меняют — сами не вх
 renderControls();
 applyOutput();
 if (S.autoEnter && S.nick) { autoLeft = 30; autoEnter(); }
-window.debugApp = { audio, mesh, share, viewer, people, S, sounds, chat }; // для автотестов
+window.debugApp = { audio, mesh, share, viewer, people, S, sounds, chat, images }; // для автотестов

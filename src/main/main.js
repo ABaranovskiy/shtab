@@ -49,11 +49,12 @@ function createWindow() {
   });
   if (!process.argv.includes(FLAG)) win.once('ready-to-show', () => win.show());
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (url !== `${ORIGIN}/viewer.html`) return { action: 'deny' };
+    const image = url.startsWith(`${ORIGIN}/image.html#blob:${ORIGIN}/`);
+    if (!image && url !== `${ORIGIN}/viewer.html`) return { action: 'deny' };
     return {
       action: 'allow',
       overrideBrowserWindowOptions: {
-        width: 1120, height: 660, minWidth: 420, minHeight: 260, title: 'Демонстрация', icon: ICON,
+        width: 1120, height: 660, minWidth: 420, minHeight: 260, title: image ? 'Картинка' : 'Демонстрация', icon: ICON,
         backgroundColor: '#000000', autoHideMenuBar: true, parent: undefined,
         webPreferences: { preload: undefined, backgroundThrottling: false },
       },
