@@ -1,0 +1,40 @@
+/* Новогоднее оформление: действует, когда у <html> есть класс winter (theme.js). */
+#garland, #snow, #drift { display: none; }
+#greeting { margin: -14px 0 20px; color: #ffd88a; }
+
+.winter { --bg: #0e1a2e; --panel: #16263f; --raise: #263a59; --hover: #324a6f; --text: #eef4fc; --dim: #9fb2cf; --live: #52cc92; }
+.winter .dot { background: #4b6185; }
+.winter .speaking .dot { background: var(--live); }
+.winter #toast { background: #324a6f; }
+
+/* Гирлянда: погасшие лампочки на проводе, поверх — две группы горящих, мигают по очереди. */
+.winter #garland { display: block; position: relative; flex: none; height: 30px; pointer-events: none; }
+#garland, #garland::before, #garland::after { background-repeat: repeat-x; background-position: center top; }
+#garland::before, #garland::after { content: ""; position: absolute; inset: 0; animation: twinkle 2.4s ease-in-out infinite alternate; }
+#garland::after { animation-delay: -2.4s; }
+#garland { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='30'%3E%3Cpath d='M0 3Q30 21 60 3Q90 21 120 3' fill='none' stroke='%233d6b57' stroke-width='1.6'/%3E%3Cg fill='%233d6b57'%3E%3Cpath d='M13 9h4v4h-4zM43 9h4v4h-4zM73 9h4v4h-4zM103 9h4v4h-4z'/%3E%3C/g%3E%3Cellipse cx='15' cy='17' rx='3.6' ry='5' fill='%236b2f35'/%3E%3Cellipse cx='45' cy='17' rx='3.6' ry='5' fill='%236b5528'/%3E%3Cellipse cx='75' cy='17' rx='3.6' ry='5' fill='%2327583f'/%3E%3Cellipse cx='105' cy='17' rx='3.6' ry='5' fill='%232c4f7c'/%3E%3C/svg%3E"); }
+#garland::before { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='30'%3E%3Cg opacity='.22'%3E%3Ccircle cx='15' cy='17' r='10' fill='%23ff6b6b'/%3E%3Ccircle cx='75' cy='17' r='10' fill='%2352cc92'/%3E%3C/g%3E%3Cellipse cx='15' cy='17' rx='3.6' ry='5' fill='%23ff6b6b'/%3E%3Cellipse cx='75' cy='17' rx='3.6' ry='5' fill='%2362e0a4'/%3E%3C/svg%3E"); }
+#garland::after { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='30'%3E%3Cg opacity='.22'%3E%3Ccircle cx='45' cy='17' r='10' fill='%23ffc857'/%3E%3Ccircle cx='105' cy='17' r='10' fill='%236db3ff'/%3E%3C/g%3E%3Cellipse cx='45' cy='17' rx='3.6' ry='5' fill='%23ffc857'/%3E%3Cellipse cx='105' cy='17' rx='3.6' ry='5' fill='%237dbcff'/%3E%3C/svg%3E"); }
+@keyframes twinkle { 0%, 25% { opacity: 1; } 75%, 100% { opacity: .1; } }
+
+/* Снег: три слоя плитки. Слой сдвигается ровно на одну плитку, поэтому стыка не видно. */
+.winter #snow { display: block; position: fixed; inset: 0; z-index: -1; overflow: hidden; pointer-events: none; }
+#snow i { position: absolute; inset: calc(-1 * var(--h)) 0 0 calc(-1 * var(--w)); background-size: var(--w) var(--h); animation: fall var(--t) linear infinite; }
+#snow i:nth-child(1) { --w: 170px; --h: 210px; --t: 26s; opacity: .35; background-image: radial-gradient(circle at 20px 30px, #fff 1px, transparent 1.6px), radial-gradient(circle at 95px 80px, #fff 1px, transparent 1.6px), radial-gradient(circle at 140px 150px, #fff 1px, transparent 1.6px), radial-gradient(circle at 55px 180px, #fff 1px, transparent 1.6px); }
+#snow i:nth-child(2) { --w: 230px; --h: 290px; --t: 21s; opacity: .45; background-image: radial-gradient(circle at 40px 60px, #fff 1.5px, transparent 2.2px), radial-gradient(circle at 180px 130px, #fff 1.5px, transparent 2.2px), radial-gradient(circle at 100px 240px, #fff 1.5px, transparent 2.2px); }
+#snow i:nth-child(3) { --w: 310px; --h: 370px; --t: 17s; opacity: .55; background-image: radial-gradient(circle at 70px 110px, #fff 2.2px, transparent 3.2px), radial-gradient(circle at 240px 290px, #fff 2.2px, transparent 3.2px); }
+@keyframes fall { to { transform: translate(var(--w), var(--h)); } }
+
+/* Ёлки и сугробы внизу стартового экрана */
+.winter #start:not([hidden]) ~ #drift { display: block; position: fixed; inset: auto 0 0; z-index: -1; width: 100%; height: 110px; stroke: none; pointer-events: none; }
+
+/* Шапка на букве «Ш» */
+.winter h1 { position: relative; }
+.winter h1::before { content: ""; position: absolute; left: -9px; top: -10px; width: 30px; height: 22px; transform: rotate(-14deg); background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 30 22'%3E%3Cpath d='M5 17C6 7 13 1 20 3c5 1 7 5 6 9l-3-3c1 3 1 5 1 8z' fill='%23e5484d'/%3E%3Ccircle cx='26' cy='12' r='3' fill='%23fff'/%3E%3Crect x='3' y='15' width='23' height='6' rx='3' fill='%23fff'/%3E%3C/svg%3E") no-repeat; }
+
+/* Снег на панели кнопок */
+.winter nav { position: relative; }
+.winter nav::before { content: ""; position: absolute; inset: -7px 0 auto; height: 11px; pointer-events: none; background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='150' height='11'%3E%3Cpath d='M0 5C14 0 26 0 40 4S66 7 78 3s30-4 44 0 18 4 28 2V8C140 11 134 8 124 8s-14 3-24 3-14-3-26-3-16 2-26 2-16-2-26-2S8 10 0 8z' fill='%23dfeafa'/%3E%3C/svg%3E") repeat-x; }
+
+.still #garland::before, .still #garland::after, .still #snow i { animation-play-state: paused; }
+@media (prefers-reduced-motion: reduce) { #garland::before, #garland::after, #snow i { animation: none; } }

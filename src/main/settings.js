@@ -14,6 +14,7 @@ const DEFAULTS = {
   share: { preset: '1080p60', bitrates: {}, codec: 'H264', audio: true, priority: 'smooth' }, // priority: 'smooth' | 'sharp'
   closeToTray: true,
   sounds: true,
+  theme: 'auto', // новогоднее оформление: 'auto' (по календарю) | 'winter' | 'plain'
   autostart: false,
   autoEnter: false,
 };

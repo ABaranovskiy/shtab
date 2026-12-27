@@ -4,11 +4,13 @@ import { ScreenShare, ScreenViewer, PRESETS, CODECS, PRIORITIES, bitrateOf } fro
 import { Sounds } from './sounds.js';
 import { Chat } from './chat.js';
 import { Images, shrink } from './images.js';
+import { startTheme } from './theme.js';
 
 const $ = (id) => document.getElementById(id);
 const api = window.shtab;
 const { settings: S, version, hotkeysOk, autostartOk } = await api.init();
 const save = (p) => { Object.assign(S, p); api.saveSettings(p); };
+const renderTheme = startTheme(() => S.theme, $('greeting'));
 
 const audio = new AudioEngine();
 const sounds = new Sounds(audio.ctx, () => S.sounds);
@@ -548,6 +550,8 @@ async function openSettings() {
   $('sTray').onchange = () => save({ closeToTray: $('sTray').checked });
   $('sSounds').checked = S.sounds;
   $('sSounds').onchange = () => { save({ sounds: $('sSounds').checked }); sounds.play('micOn'); };
+  $('sTheme').value = S.theme;
+  $('sTheme').onchange = () => { save({ theme: $('sTheme').value }); renderTheme(); };
   $('sEnter').checked = S.autoEnter;
   $('sEnter').onchange = () => { save({ autoEnter: $('sEnter').checked }); if (!S.autoEnter) stopAutoEnter(); };
   $('sAuto').checked = S.autostart;

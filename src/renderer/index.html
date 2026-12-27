@@ -5,6 +5,7 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob: mediastream:">
 <title>Штаб</title>
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="winter.css">
 </head>
 <body>
 <svg hidden>
@@ -19,10 +20,13 @@
   <symbol id="i-chat" viewBox="0 0 24 24"><path d="M4 5h16v11h-9l-4 4v-4H4zM8 9h8M8 12h5"/></symbol>
 </svg>
 
+<div id="snow" aria-hidden="true"><i></i><i></i><i></i></div>
+<div id="garland" aria-hidden="true"></div>
 <div id="update" role="status" hidden><span></span><button type="button"></button></div>
 
 <main id="start">
   <h1>Штаб</h1>
+  <p id="greeting" hidden></p>
   <form id="enterForm">
     <label class="field">Никнейм<input id="nick" maxlength="24" autocomplete="off" spellcheck="false" required></label>
     <button class="primary" id="enterBtn">Подключиться</button>
@@ -61,6 +65,12 @@
   </nav>
 </main>
 
+<svg id="drift" viewBox="0 0 400 110" preserveAspectRatio="xMidYMax slice" aria-hidden="true">
+  <path fill="#182a46" d="M0 78Q90 48 190 72T400 60V110H0z"/>
+  <path fill="#1d4a43" d="M48 33.4l12.1 17.6h-5.5l9.9 15.4h-6.6l11 17.6h-41.8l11 -17.6h-6.6l9.9 -15.4h-5.5z"/><path fill="#1a413d" d="M82 51.5l8.25 12h-3.75l6.75 10.5h-4.5l7.5 12h-28.5l7.5 -12h-4.5l6.75 -10.5h-3.75z"/><path fill="#1d4a43" d="M345 22.5l13.75 20h-6.25l11.25 17.5h-7.5l12.5 20h-47.5l12.5 -20h-7.5l11.25 -17.5h-6.25z"/><path fill="#1a413d" d="M308 45.2l8.8 12.8h-4l7.2 11.2h-4.8l8 12.8h-30.4l8 -12.8h-4.8l7.2 -11.2h-4z"/>
+  <path fill="#22385a" d="M0 88Q70 70 160 88T310 84T400 82V110H0z"/>
+</svg>
+
 <dialog id="picker">
   <h2>Показать экран</h2>
   <div class="tabs" role="tablist">
@@ -96,6 +106,12 @@
   <div class="hk"><span>Звук вкл/выкл</span><button type="button" data-hk="deafen"></button><button type="button" data-hkx="deafen" aria-label="Убрать клавишу">✕</button></div>
   <h3>Звуковые сигналы</h3>
   <label class="check"><input type="checkbox" id="sSounds"> Микрофон, вход и выход друзей, показ экрана, чат</label>
+  <h3>Оформление</h3>
+  <label class="field">Новогодняя тема<select id="sTheme">
+    <option value="auto">Сама, с 15 декабря по 14 января</option>
+    <option value="winter">Всегда включена</option>
+    <option value="plain">Выключена</option>
+  </select></label>
   <h3>Окно и запуск</h3>
   <label class="check"><input type="checkbox" id="sTray"> При закрытии сворачивать в трей</label>
   <label class="check"><input type="checkbox" id="sAuto"> Запускать вместе с Windows (свёрнутым в трей)</label>

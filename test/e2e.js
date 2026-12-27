@@ -239,6 +239,21 @@ async function extras() {
   await pic.close();
   log('ok: снимок экрана в чате');
 
+  const greetings = await a.page.evaluate(async () => {
+    const { greeting } = await import('./theme.js');
+    return [[2026, 11, 14], [2026, 11, 15], [2026, 11, 27], [2026, 11, 30], [2026, 11, 31], [2027, 0, 1], [2027, 0, 14], [2027, 0, 15]].map((d) => greeting(new Date(...d)));
+  });
+  assert.deepEqual(greetings, ['', 'До Нового года 17 дней', 'До Нового года 5 дней', 'До Нового года 2 дня', 'Новый год уже этой ночью!', 'С Новым 2027 годом!', 'С Новым 2027 годом!', '']);
+  const winter = () => a.page.evaluate(() => document.documentElement.classList.contains('winter') && getComputedStyle(document.getElementById('snow')).display === 'block');
+  await a.page.click('#bGear');
+  await a.page.selectOption('#sTheme', 'winter');
+  assert.ok(await winter(), 'тема не включилась');
+  if (SHOTS) { await a.page.locator('#sTheme').scrollIntoViewIfNeeded(); await a.page.screenshot({ path: path.join(SHOTS, 'theme.png') }); }
+  await a.page.selectOption('#sTheme', 'plain');
+  assert.ok(!(await winter()), 'тема не выключилась');
+  await a.page.click('#settings [data-close]');
+  log('ok: новогодняя тема');
+
   const level = (db) => a.page.locator('#sVad').fill(String(db));
   await a.page.click('#bGear');
   await a.page.click('input[value=vad]');
