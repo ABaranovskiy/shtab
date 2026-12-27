@@ -22,6 +22,7 @@ export class AudioEngine {
     this.buf = new Float32Array(1024);
     this.micStream = null;
     this.micMeter = null;
+    this.gate = null; // {ctx, node, track, open} в режиме активации по голосу
   }
 
   async setOutput(id) {
@@ -54,18 +55,53 @@ export class AudioEngine {
     this.closeMic();
     const stream = await navigator.mediaDevices.getUserMedia({ audio });
     this.micStream = stream;
-    this.micSrc = this.ctx.createMediaStreamSource(stream);
+    // Уровень меряем по копии дорожки: основную выключает кнопка микрофона.
+    this.micCopy = stream.getAudioTracks()[0].clone();
+    this.micSrc = this.ctx.createMediaStreamSource(new MediaStream([this.micCopy]));
     this.micMeter = this._meter(this.micSrc);
     return stream.getAudioTracks()[0];
   }
 
-  closeMic() {
-    this.micSrc?.disconnect();
-    this.micStream?.getTracks().forEach((t) => { t.onended = null; t.stop(); });
-    this.micStream = this.micSrc = this.micMeter = null;
+  // Дорожка для отправки: прямо с микрофона или через порог громкости (db).
+  async outgoing(useGate, db) {
+    this._closeGate();
+    const stream = this.micStream;
+    if (!stream) return null;
+    if (!useGate) return stream.getAudioTracks()[0];
+    // Отдельный контекст без вывода: микрофон не должен зависеть от наушников.
+    const ctx = new AudioContext({ latencyHint: 'interactive', sampleRate: 48000, sinkId: { type: 'none' } });
+    try { await ctx.audioWorklet.addModule('gate.js'); } catch (e) { ctx.close(); throw e; }
+    if (this.micStream !== stream) { ctx.close(); return null; } // микрофон закрыли, пока загружались
+    const node = new AudioWorkletNode(ctx, 'gate', { channelCount: 1, channelCountMode: 'explicit', outputChannelCount: [1] });
+    const dest = new MediaStreamAudioDestinationNode(ctx, { channelCount: 1 });
+    ctx.createMediaStreamSource(stream).connect(node).connect(dest);
+    const gate = { ctx, node, open: false, track: dest.stream.getAudioTracks()[0] };
+    node.port.onmessage = (e) => { gate.open = e.data; };
+    this.gate = gate;
+    this.setThreshold(db);
+    return gate.track;
   }
 
-  micSpeaking() { return this.micMeter ? this._speaking(this.micMeter) : false; }
+  setThreshold(db) { if (this.gate) this.gate.node.parameters.get('threshold').value = 10 ** (db / 20); }
+
+  _closeGate() {
+    this.gate?.track.stop();
+    this.gate?.ctx.close();
+    this.gate = null;
+  }
+
+  closeMic() {
+    this._closeGate();
+    this.micCopy?.stop();
+    this.micSrc?.disconnect();
+    this.micStream?.getTracks().forEach((t) => { t.onended = null; t.stop(); });
+    this.micStream = this.micSrc = this.micMeter = this.micCopy = null;
+  }
+
+  micSpeaking() {
+    const loud = this.micMeter ? this._speaking(this.micMeter) : false;
+    return this.gate ? this.gate.open : loud;
+  }
 
   attachPeer(id, track, volume) {
     this.detachPeer(id);

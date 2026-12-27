@@ -15,6 +15,7 @@
   <symbol id="i-screen" viewBox="0 0 24 24"><path d="M3 5h18v11H3zM8 20h8M12 16v4"/></symbol>
   <symbol id="i-gear" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10M14 7a2 2 0 1 0 4 0 2 2 0 1 0-4 0M6 17a2 2 0 1 0 4 0 2 2 0 1 0-4 0"/></symbol>
   <symbol id="i-leave" viewBox="0 0 24 24"><path d="M14 4h5v16h-5M10 8l-4 4 4 4M6 12h9"/></symbol>
+  <symbol id="i-chat" viewBox="0 0 24 24"><path d="M4 5h16v11h-9l-4 4v-4H4zM8 9h8M8 12h5"/></symbol>
 </svg>
 
 <div id="update" role="status" hidden><span></span><button type="button"></button></div>
@@ -44,10 +45,15 @@
     <div data-quality></div>
     <button id="stopShare" class="danger">Остановить показ</button>
   </section>
+  <section id="chat" aria-label="Чат" hidden>
+    <ol id="chatList" aria-live="polite"></ol>
+    <form id="chatForm"><textarea id="chatInput" rows="1" placeholder="Сообщение" aria-label="Сообщение"></textarea><button class="primary">Отправить</button></form>
+  </section>
   <nav>
     <button id="bMic"><svg><use href="#i-mic"/></svg></button>
     <button id="bDeaf"><svg><use href="#i-sound"/></svg></button>
     <button id="bScreen" title="Показать экран" aria-label="Показать экран"><svg><use href="#i-screen"/></svg></button>
+    <button id="bChat" title="Чат" aria-label="Чат"><svg><use href="#i-chat"/></svg><i id="unread" hidden></i></button>
     <button id="bGear" title="Настройки" aria-label="Настройки"><svg><use href="#i-gear"/></svg></button>
     <button id="bLeave" title="Выйти из комнаты" aria-label="Выйти из комнаты"><svg><use href="#i-leave"/></svg></button>
   </nav>
@@ -68,20 +74,30 @@
 <dialog id="settings">
   <h2>Настройки</h2>
   <label class="field">Микрофон<select id="sMic"></select></label>
-  <div id="micLevel" aria-hidden="true"><i></i></div>
+  <div class="meter" aria-hidden="true"><i></i></div>
   <label class="field">Вывод звука<select id="sOut"></select></label>
   <label class="check"><input type="checkbox" id="sAec"> Эхоподавление</label>
   <label class="check"><input type="checkbox" id="sNs"> Шумоподавление</label>
   <label class="check"><input type="checkbox" id="sAgc"> Автоусиление микрофона</label>
   <h3>Передача голоса</h3>
   <label class="check"><input type="radio" name="mode" value="voice"> Микрофон всегда включён</label>
+  <label class="check"><input type="radio" name="mode" value="vad"> По голосу: только когда громче порога</label>
+  <div id="vadBox">
+    <label class="field"><span id="vadText"></span><input type="range" id="sVad" min="-60" max="0"></label>
+    <div class="meter" aria-hidden="true"><i></i></div>
+    <p>Полоска показывает микрофон. Поставьте порог так, чтобы голос его превышал, а клавиатура и дыхание — нет.</p>
+  </div>
   <label class="check"><input type="radio" name="mode" value="ptt"> Говорить по нажатию клавиши</label>
   <h3>Клавиши (работают поверх игр)</h3>
   <div class="hk"><span>Говорить</span><button type="button" data-hk="ptt"></button><button type="button" data-hkx="ptt" aria-label="Убрать клавишу">✕</button></div>
   <div class="hk"><span>Микрофон вкл/выкл</span><button type="button" data-hk="mute"></button><button type="button" data-hkx="mute" aria-label="Убрать клавишу">✕</button></div>
   <div class="hk"><span>Звук вкл/выкл</span><button type="button" data-hk="deafen"></button><button type="button" data-hkx="deafen" aria-label="Убрать клавишу">✕</button></div>
-  <h3>Окно</h3>
+  <h3>Звуковые сигналы</h3>
+  <label class="check"><input type="checkbox" id="sSounds"> Микрофон, вход и выход друзей, показ экрана, чат</label>
+  <h3>Окно и запуск</h3>
   <label class="check"><input type="checkbox" id="sTray"> При закрытии сворачивать в трей</label>
+  <label class="check"><input type="checkbox" id="sAuto"> Запускать вместе с Windows (свёрнутым в трей)</label>
+  <label class="check"><input type="checkbox" id="sEnter"> Сразу входить в комнату с выключенным микрофоном</label>
   <h3>Обновления</h3>
   <div class="hk"><span id="checkResult" role="status"></span><button type="button" id="checkUpdate">Проверить обновления</button></div>
   <div class="actions"><span id="version"></span><button type="button" class="primary" data-close>Готово</button></div>
@@ -91,7 +107,7 @@
 <template id="personTpl">
   <li>
     <div class="row">
-      <span class="dot"></span><span class="nick"></span><span class="flags"></span>
+      <span class="dot"></span><span class="nick"></span><span class="flags"></span><span class="net" hidden></span>
       <button class="watch">Смотреть</button>
     </div>
     <div class="vol">

@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, Menu, Tray, desktopCapturer, ipcMain, nativeImage, net, powerSaveBlocker, protocol, session } = require('electron');
+const { app, BrowserWindow, Menu, Tray, desktopCapturer, ipcMain, nativeImage, net, powerSaveBlocker, protocol, session, shell } = require('electron');
 const path = require('path');
 const { pathToFileURL } = require('url');
 const { Room } = require('./room');
@@ -7,6 +7,7 @@ const { radminInterfaces } = require('./discovery');
 const { radminOff } = require('./radmin');
 const { Settings } = require('./settings');
 const { Updater } = require('./updater');
+const { Autostart, FLAG } = require('./autostart');
 const pkg = require('../../package.json');
 
 // --profile=имя: отдельные настройки и второй экземпляр на том же ПК (для проверки).
@@ -28,9 +29,11 @@ app.commandLine.appendSwitch('disable-features', [
 const ORIGIN = 'shtab://app';
 const RENDERER = path.join(__dirname, '..', 'renderer');
 const ICON = path.join(__dirname, '..', '..', 'assets', 'icon.png');
+const ICON_MUTED = path.join(__dirname, '..', '..', 'assets', 'icon-muted.png');
+const trayImage = (file) => nativeImage.createFromPath(file).resize({ width: 16, height: 16, quality: 'best' });
 protocol.registerSchemesAsPrivileged([{ scheme: 'shtab', privileges: { standard: true, secure: true, supportFetchAPI: true } }]);
 
-let win, tray, settings, hotkeys, room, blocker, updater;
+let win, tray, settings, hotkeys, room, blocker, updater, autostart;
 let quitting = false;
 let pickedSource = null;
 let trayState = { inRoom: false, muted: false, deafened: false };
@@ -44,7 +47,7 @@ function createWindow() {
     title: 'Штаб', icon: ICON, backgroundColor: '#14161b', autoHideMenuBar: true,
     webPreferences: { preload: path.join(__dirname, 'preload.js'), backgroundThrottling: false },
   });
-  win.once('ready-to-show', () => win.show());
+  if (!process.argv.includes(FLAG)) win.once('ready-to-show', () => win.show());
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (url !== `${ORIGIN}/viewer.html`) return { action: 'deny' };
     return {
@@ -66,6 +69,7 @@ function createWindow() {
 function updateTray() {
   if (!tray) return;
   const { inRoom, muted, deafened } = trayState;
+  tray.setImage(trayImage(inRoom && (muted || deafened) ? ICON_MUTED : ICON));
   tray.setToolTip(inRoom ? `Штаб — ${deafened ? 'звук выключен' : muted ? 'микрофон выключен' : 'в комнате'}` : 'Штаб');
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: 'Открыть', click: showWindow },
@@ -124,7 +128,7 @@ function setupIpc() {
     if (e.senderFrame?.origin !== ORIGIN || e.sender !== win.webContents) throw new Error('forbidden');
     return fn(arg);
   });
-  handle('init', () => ({ settings: settings.data, version: app.getVersion(), hotkeysOk: !!hotkeys }));
+  handle('init', () => ({ settings: settings.data, version: app.getVersion(), hotkeysOk: !!hotkeys, autostartOk: autostart.available }));
   handle('settings', (p) => { settings.patch(p); if (p.hotkeys || p.inputMode) applyHotkeys(); });
   // Ошибку возвращаем значением: Electron добавляет к исключениям служебный английский текст.
   handle('enter', (o) => enterRoom(o).then((welcome) => ({ welcome }), (e) => ({ error: e.message })));
@@ -133,7 +137,7 @@ function setupIpc() {
   handle('update-state', () => updater.state);
   handle('update', async () => {
     if (updater.state.status !== 'ready') return updater.download();
-    if (await updater.apply(process.ppid, process.argv.slice(1))) app.quit();
+    if (await updater.apply(process.ppid, process.argv.slice(1).filter((a) => a !== FLAG))) app.quit();
     return undefined;
   });
   handle('send', (m) => { room?.send(m); });
@@ -142,6 +146,9 @@ function setupIpc() {
   handle('pick', (s) => { pickedSource = s; });
   handle('record-hotkey', (single) => hotkeys?.record(single) ?? null);
   handle('tray', (s) => { trayState = s; updateTray(); });
+  handle('autostart', (on) => { autostart.set(!!on); settings.patch({ autostart: !!on }); });
+  // Ссылки приходят от других участников: открываем только веб-адреса.
+  handle('open-link', (url) => { if (/^https?:$/.test(URL.parse(String(url))?.protocol)) return shell.openExternal(String(url)); return undefined; });
 }
 
 app.on('second-instance', () => win && showWindow());
@@ -185,10 +192,12 @@ app.whenReady().then(() => {
     fetch: (url, o) => net.fetch(url, o), onState: (s) => emit('update', s),
   });
   updater.watch();
+  autostart = new Autostart(app, profile ? null : process.env.PORTABLE_EXECUTABLE_FILE);
+  autostart.refresh(settings.data.autostart);
 
   setupIpc();
   createWindow();
-  tray = new Tray(nativeImage.createFromPath(ICON).resize({ width: 16, height: 16, quality: 'best' }));
+  tray = new Tray(trayImage(ICON));
   tray.on('click', showWindow);
   updateTray();
 });

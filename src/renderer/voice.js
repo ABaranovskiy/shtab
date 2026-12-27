@@ -37,6 +37,28 @@ export class VoiceMesh {
 
   connected(id) { return !!this.peers.get(id)?.link?.ok; }
 
+  // Пинг и потери за последние ~10 секунд: {rtt, lossIn, lossOut}. null — соединения нет.
+  async quality(id) {
+    const p = this.peers.get(id), link = p?.link;
+    if (!link?.ok) return null;
+    const report = await link.pc.getStats();
+    const all = [...report.values()];
+    const pair = report.get(all.find((r) => r.type === 'transport')?.selectedCandidatePairId);
+    const inb = all.find((r) => r.type === 'inbound-rtp' && r.kind === 'audio');
+    const out = all.find((r) => r.type === 'remote-inbound-rtp' && r.kind === 'audio');
+    if (link.history === undefined) link.history = [];
+    const h = link.history;
+    h.push({ got: inb?.packetsReceived || 0, lost: inb?.packetsLost || 0, out: out?.fractionLost || 0 });
+    if (h.length > 6) h.shift();
+    const a = h[0], b = h[h.length - 1];
+    const lost = Math.max(0, b.lost - a.lost), total = lost + b.got - a.got;
+    return {
+      rtt: pair?.currentRoundTripTime === undefined ? null : Math.round(pair.currentRoundTripTime * 1000),
+      lossIn: total > 0 ? Math.round((lost / total) * 100) : 0,
+      lossOut: Math.round((h.reduce((s, x) => s + x.out, 0) / h.length) * 100),
+    };
+  }
+
   _link(id, sid) {
     const p = this.peers.get(id);
     p.link?.close();

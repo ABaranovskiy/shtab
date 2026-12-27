@@ -23,5 +23,5 @@
 
 ## Проверка
 
-- `node test/e2e.js voice` и `node test/e2e.js screen` можно запускать одновременно; вторым аргументом принимается путь к .exe, например `dist/win-unpacked/Shtab.exe`.
+- `node test/e2e.js voice`, `screen` и `extras` (чат, сигналы, порог, автовход) можно запускать одновременно; вторым аргументом принимается путь к .exe, например `dist/win-unpacked/Shtab.exe`.
 - У пользователя часто запущен настоящий Штаб. Его процессы и `%TEMP%\Shtab` не трогать; portable-сборки для проверки делать с `-c.portable.unpackDirName=ShtabTest` и запускать с `--profile=имя`.

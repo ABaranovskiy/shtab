@@ -1,13 +1,17 @@
 import { AudioEngine } from './audio.js';
 import { VoiceMesh } from './voice.js';
-import { ScreenShare, ScreenViewer, PRESETS, CODECS, bitrateOf } from './screen.js';
+import { ScreenShare, ScreenViewer, PRESETS, CODECS, PRIORITIES, bitrateOf } from './screen.js';
+import { Sounds } from './sounds.js';
+import { Chat } from './chat.js';
 
 const $ = (id) => document.getElementById(id);
 const api = window.shtab;
-const { settings: S, version, hotkeysOk } = await api.init();
+const { settings: S, version, hotkeysOk, autostartOk } = await api.init();
 const save = (p) => { Object.assign(S, p); api.saveSettings(p); };
 
 const audio = new AudioEngine();
+const sounds = new Sounds(audio.ctx, () => S.sounds);
+const friendSound = (name) => { if (!deafened) sounds.play(name); };
 const people = new Map(); // id -> {id, nick, state, el}
 let me = null; // {id, nick} пока в комнате
 let online = false;
@@ -66,7 +70,7 @@ function openMic() {
     try {
       const track = await audio.openMic({ deviceId: dev?.deviceId, aec: S.aec, ns: S.ns, agc: S.agc });
       track.onended = () => openMic();
-      mesh.setTrack(track);
+      await routeMic();
     } catch (e) {
       console.error('mic', e.name, e.message);
       mesh.setTrack(null);
@@ -75,6 +79,18 @@ function openMic() {
     applyMic();
   });
   return micBusy;
+}
+
+// Режим «По голосу» пропускает микрофон через порог громкости.
+async function routeMic() {
+  let track;
+  try { track = await audio.outgoing(S.inputMode === 'vad', S.vad); }
+  catch (e) {
+    console.error('gate', e);
+    track = await audio.outgoing(false);
+    toast('Активация по голосу не запустилась: микрофон передаётся постоянно', 9000);
+  }
+  mesh.setTrack(track);
 }
 
 async function applyOutput() {
@@ -99,8 +115,9 @@ navigator.mediaDevices.addEventListener('devicechange', () => {
 });
 
 // ---------- Микрофон / звук ----------
+const micLive = () => !muted && !deafened && (S.inputMode !== 'ptt' || pttDown);
 function applyMic() {
-  const live = !muted && !deafened && (S.inputMode !== 'ptt' || pttDown);
+  const live = micLive();
   const t = audio.micStream?.getAudioTracks()[0];
   if (t) t.enabled = live;
 }
@@ -119,8 +136,14 @@ function setAudioState(m, d) {
   renderPeople();
 }
 // Включение микрофона при выключенном звуке включает и звук.
-const toggleMute = () => (deafened ? setAudioState(false, false) : setAudioState(!muted, false));
-const toggleDeafen = () => setAudioState(muted, !deafened);
+function toggleMute() {
+  if (deafened) setAudioState(false, false); else setAudioState(!muted, false);
+  sounds.play(muted ? 'micOff' : 'micOn');
+}
+function toggleDeafen() {
+  setAudioState(muted, !deafened);
+  sounds.play(deafened ? 'soundOff' : 'soundOn');
+}
 
 function onPtt(down) {
   clearTimeout(pttTimer);
@@ -130,8 +153,9 @@ function onPtt(down) {
 
 // ---------- Вход ----------
 let early = null; // события, пришедшие раньше, чем экран комнаты готов
-$('enterForm').onsubmit = async (e) => {
-  e.preventDefault();
+$('enterForm').onsubmit = (e) => { e.preventDefault(); stopAutoEnter(); enter(); };
+// auto — вход без участия человека: микрофон выключен, чтобы никого не подслушать.
+async function enter(auto = false) {
   const nick = $('nick').value.trim(), ip = $('friendIp').value.trim();
   if (!nick) { $('enterError').textContent = 'Введите никнейм'; return; }
   if (ip && !/^\d{1,3}(\.\d{1,3}){3}$/.test(ip)) { $('enterError').textContent = 'IP выглядит как 26.12.34.56'; return; }
@@ -139,26 +163,37 @@ $('enterForm').onsubmit = async (e) => {
   $('enterBtn').disabled = true;
   $('enterBtn').textContent = 'Ищем друзей…';
   $('enterError').textContent = '';
-  muted = deafened = pttDown = false;
+  muted = auto;
+  deafened = pttDown = false;
   audio.setDeafened(false);
-  if (!audio.micStream) await openMic();
+  if (!auto && !audio.micStream) await openMic();
   early = [];
-  const { welcome, error } = await api.enter({ nick, state: { muted: false, deafened: false, share: null } });
+  const { welcome, error } = await api.enter({ nick, state: { muted: auto, deafened: false, share: null } });
   $('enterBtn').disabled = false;
   $('enterBtn').textContent = 'Подключиться';
-  if (error) { early = null; $('enterError').textContent = error; audio.closeMic(); return; }
+  if (error) { early = null; $('enterError').textContent = error; if (!$('settings').open) audio.closeMic(); return; }
   me = welcome.you;
   mesh.myId = me.id;
   setOnline(true);
   $('start').hidden = true;
   $('room').hidden = false;
-  onWelcome(welcome);
-  setAudioState(false, false);
+  onWelcome(welcome, true);
+  setAudioState(auto, false);
+  if (auto && !audio.micStream) openMic().then(() => { if (!me && !$('settings').open) audio.closeMic(); });
+  sounds.play('join');
   renderShare();
   const queued = early;
   early = null;
   queued.forEach(onRoomEvent);
-};
+}
+
+// После включения компьютера Radmin поднимается не сразу, поэтому пробуем несколько минут.
+let autoTimer, autoLeft = 0;
+function stopAutoEnter() { clearTimeout(autoTimer); autoLeft = 0; }
+async function autoEnter() {
+  await enter(true);
+  if (!me && --autoLeft > 0) autoTimer = setTimeout(autoEnter, 10000);
+}
 function setOnline(v) {
   online = mesh.online = v;
   $('roomStatus').textContent = v ? '' : 'Восстанавливаем связь. Голос продолжает работать.';
@@ -166,6 +201,8 @@ function setOnline(v) {
 
 function leaveUi(reason) {
   if (!me) return;
+  sounds.play('leave');
+  chat.clear();
   viewer.clear();
   share.stop(true);
   mesh.clear();
@@ -185,17 +222,19 @@ function leaveUi(reason) {
 async function leave() { leaveUi(); await api.leave(); }
 
 // ---------- Участники ----------
-function onWelcome(w) {
+function onWelcome(w, first) {
   me = w.you;
   const present = new Set(w.peers.map((p) => p.id));
-  w.peers.forEach(onPeer);
+  w.peers.forEach((p) => onPeer(p, first));
   // После перезапуска связи остальные могли ещё не вернуться — не рвём с ними голос сразу.
   for (const id of people.keys()) if (!present.has(id) && !dropTimers.has(id)) dropTimers.set(id, setTimeout(onLeave, 15000, id));
 }
-function onPeer(p) {
+function onPeer(p, quiet) {
   clearTimeout(dropTimers.get(p.id));
   dropTimers.delete(p.id);
   const old = people.get(p.id);
+  if (!old && !quiet) friendSound('join');
+  if (old && p.state.share && !old.state.share) friendSound('share');
   if (old) Object.assign(old, p); else people.set(p.id, { ...p });
   mesh.add(p.id);
   viewer.sync(p.id, p.state.share);
@@ -205,6 +244,7 @@ function onLeave(id) {
   dropTimers.delete(id);
   const p = people.get(id);
   if (!p) return;
+  friendSound('leave');
   people.delete(id);
   mesh.remove(id);
   share.drop(id);
@@ -274,27 +314,69 @@ function renderControls() {
 }
 setInterval(() => {
   if (me) {
-    self?.el?.classList.toggle('speaking', audio.micSpeaking());
+    self?.el?.classList.toggle('speaking', audio.micSpeaking() && micLive());
     for (const p of people.values()) p.el?.classList.toggle('speaking', audio.peerSpeaking(p.id));
   }
   if ($('settings').open) {
     if (!me) audio.micSpeaking();
     const l = audio.micMeter?.level || 0;
-    $('micLevel').firstElementChild.style.transform = `scaleX(${l ? Math.max(0, Math.min(1, 1 + Math.log10(l) / 3)) : 0})`;
+    for (const m of document.querySelectorAll('.meter')) {
+      m.firstElementChild.style.transform = `scaleX(${l ? Math.max(0, Math.min(1, 1 + Math.log10(l) / 3)) : 0})`; // от −60 до 0 дБ, как у порога
+      m.classList.toggle('open', !!audio.gate?.open);
+    }
   }
 }, 80);
+
+// Пинг и потери у каждого участника.
+setInterval(async () => {
+  for (const p of [...people.values()]) {
+    const q = await mesh.quality(p.id).catch(() => null);
+    const el = p.el?.querySelector('.net');
+    if (!el) continue;
+    el.hidden = q?.rtt == null;
+    if (el.hidden) continue;
+    const loss = Math.max(q.lossIn, q.lossOut);
+    const text = `${q.rtt} мс${loss >= 1 ? ` · потери ${loss}%` : ''}`;
+    if (el.textContent !== text) el.textContent = text;
+    el.title = `Пинг ${q.rtt} мс. Потери голоса: от участника ${q.lossIn}%, к нему ${q.lossOut}%`;
+    const bad = q.rtt >= 300 || loss >= 8;
+    el.classList.toggle('bad', bad);
+    el.classList.toggle('warn', !bad && (q.rtt >= 150 || loss >= 2));
+  }
+}, 2000);
+
+// ---------- Чат ----------
+const chat = new Chat({
+  panel: $('chat'), list: $('chatList'), form: $('chatForm'), input: $('chatInput'),
+  openLink: (url) => api.openLink(url),
+  send: (text) => {
+    if (!online) { toast('Связь восстанавливается, отправьте чуть позже'); return false; }
+    for (const id of people.keys()) signal(id, { k: 'chat', text }); // версии до 0.4.0 такие сообщения пропускают
+    return true;
+  },
+  onChange: () => {
+    $('room').classList.toggle('chatting', chat.opened);
+    $('bChat').classList.toggle('on', chat.opened);
+    $('unread').hidden = !chat.unread;
+    $('unread').textContent = chat.unread > 99 ? '99+' : chat.unread;
+    $('bChat').setAttribute('aria-label', chat.unread ? `Чат, непрочитанных: ${chat.unread}` : 'Чат');
+  },
+});
+$('bChat').onclick = () => chat.toggle();
 
 // ---------- Демонстрация ----------
 function buildQuality(root) {
   root.className = 'quality';
-  root.innerHTML = '<label class="field">Качество<select class="q"></select></label><label class="field">Кодек<select class="c"></select></label><label class="field rate"><span></span><input type="range" min="1" max="50"></label>';
-  const q = root.querySelector('.q'), c = root.querySelector('.c'), r = root.querySelector('.rate input'), t = root.querySelector('.rate span');
+  root.innerHTML = '<label class="field">Качество<select class="q"></select></label><label class="field">Кодек<select class="c"></select></label><label class="field wide">При нехватке канала важнее<select class="p"></select></label><label class="field rate"><span></span><input type="range" min="1" max="50"></label>';
+  const q = root.querySelector('.q'), c = root.querySelector('.c'), pr = root.querySelector('.p'), r = root.querySelector('.rate input'), t = root.querySelector('.rate span');
   for (const [k, p] of Object.entries(PRESETS)) q.add(new Option(p.label, k));
   for (const [k, l] of Object.entries(CODECS)) c.add(new Option(l, k));
-  const show = () => { q.value = S.share.preset; c.value = S.share.codec; r.value = bitrateOf(S.share); t.textContent = `Битрейт: ${r.value} Мбит/с на каждого зрителя`; };
+  for (const [k, p] of Object.entries(PRIORITIES)) pr.add(new Option(p.label, k));
+  const show = () => { q.value = S.share.preset; c.value = S.share.codec; pr.value = S.share.priority; r.value = bitrateOf(S.share); t.textContent = `Битрейт: ${r.value} Мбит/с на каждого зрителя`; };
   const change = (p) => { save({ share: { ...S.share, ...p } }); qualities.forEach((f) => f()); share.update(S.share); };
   q.onchange = () => change({ preset: q.value });
   c.onchange = () => change({ codec: c.value });
+  pr.onchange = () => change({ priority: pr.value });
   r.oninput = () => { t.textContent = `Битрейт: ${r.value} Мбит/с на каждого зрителя`; };
   r.onchange = () => change({ bitrates: { ...S.share.bitrates, [S.share.preset]: Number(r.value) } });
   show();
@@ -395,6 +477,13 @@ addEventListener('keydown', (e) => { if (recording) { e.preventDefault(); e.stop
 for (const d of document.querySelectorAll('dialog')) d.addEventListener('cancel', (e) => { if (recording) e.preventDefault(); });
 for (const b of document.querySelectorAll('[data-hkx]')) b.onclick = () => { save({ hotkeys: { ...S.hotkeys, [b.dataset.hkx]: null } }); renderHk(); };
 
+function renderVad() {
+  $('vadBox').hidden = S.inputMode !== 'vad';
+  $('sVad').value = S.vad;
+  $('vadText').textContent = `Порог: ${S.vad} дБ`;
+}
+$('sVad').oninput = () => { save({ vad: Number($('sVad').value) }); audio.setThreshold(S.vad); renderVad(); };
+
 async function openSettings() {
   for (const [id, k] of [['sAec', 'aec'], ['sNs', 'ns'], ['sAgc', 'agc']]) {
     $(id).checked = S[k];
@@ -405,12 +494,22 @@ async function openSettings() {
     r.onchange = () => {
       save({ inputMode: r.value });
       pttDown = false;
-      applyMic();
+      micBusy = micBusy.then(routeMic).then(applyMic);
+      renderVad();
       if (r.value === 'ptt' && !S.hotkeys.ptt) toast('Назначьте клавишу «Говорить» ниже');
     };
   }
   $('sTray').checked = S.closeToTray;
   $('sTray').onchange = () => save({ closeToTray: $('sTray').checked });
+  $('sSounds').checked = S.sounds;
+  $('sSounds').onchange = () => { save({ sounds: $('sSounds').checked }); sounds.play('micOn'); };
+  $('sEnter').checked = S.autoEnter;
+  $('sEnter').onchange = () => { save({ autoEnter: $('sEnter').checked }); if (!S.autoEnter) stopAutoEnter(); };
+  $('sAuto').checked = S.autostart;
+  $('sAuto').disabled = !autostartOk;
+  $('sAuto').parentElement.title = autostartOk ? '' : 'Работает только в Shtab.exe';
+  $('sAuto').onchange = () => { S.autostart = $('sAuto').checked; api.autostart(S.autostart); };
+  renderVad();
   $('version').textContent = `Штаб ${version}`;
   renderHk();
   $('checkResult').textContent = '';
@@ -475,12 +574,15 @@ function onRoomEvent({ type, data }) {
     else if (data.t === 'signal' && data.data) {
       const d = data.data;
       if (d.k === 'voice') mesh.receive(data.from, d);
+      else if (d.k === 'chat') { const p = people.get(data.from); if (p && chat.receive(p.nick, d.text)) friendSound('chat'); }
       else if (d.k === 'screen') (d.role === 'viewer' ? share : viewer).receive(data.from, d);
     }
   }
 }
 
 $('nick').value = S.nick;
+$('nick').oninput = stopAutoEnter; // ник меняют — сами не входим
 renderControls();
 applyOutput();
-window.debugApp = { audio, mesh, share, viewer, people, S }; // для автотестов
+if (S.autoEnter && S.nick) { autoLeft = 30; autoEnter(); }
+window.debugApp = { audio, mesh, share, viewer, people, S, sounds, chat }; // для автотестов

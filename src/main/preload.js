@@ -14,5 +14,7 @@ contextBridge.exposeInMainWorld('shtab', {
   pick: call('pick'),
   recordHotkey: call('record-hotkey'),
   tray: call('tray'),
+  autostart: call('autostart'),
+  openLink: call('open-link'),
   onEvent: (cb) => { ipcRenderer.on('event', (_e, m) => cb(m)); },
 });

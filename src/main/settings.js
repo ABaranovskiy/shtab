@@ -7,11 +7,15 @@ const DEFAULTS = {
   known: [], // адреса друзей: спрашиваем их напрямую, если широковещательный поиск не сработал
   mic: null, out: null, // {id, label}
   aec: true, ns: true, agc: true,
-  inputMode: 'voice', // 'voice' | 'ptt'
+  inputMode: 'voice', // 'voice' | 'vad' (по громкости) | 'ptt'
+  vad: -40, // порог для 'vad', дБ
   hotkeys: { ptt: null, mute: null, deafen: null },
   volumes: {}, // ник в нижнем регистре -> {v: 0..2, m: bool, s: громкость демонстрации 0..1}
-  share: { preset: '1080p60', bitrates: {}, codec: 'H264', audio: true },
+  share: { preset: '1080p60', bitrates: {}, codec: 'H264', audio: true, priority: 'smooth' }, // priority: 'smooth' | 'sharp'
   closeToTray: true,
+  sounds: true,
+  autostart: false,
+  autoEnter: false,
 };
 
 class Settings {
@@ -24,6 +28,7 @@ class Settings {
     try {
       const saved = JSON.parse(fs.readFileSync(from, 'utf8'));
       for (const k of Object.keys(DEFAULTS)) if (k in saved) this.data[k] = saved[k];
+      this.data.share = { ...DEFAULTS.share, ...saved.share }; // в старых файлах нет новых полей
       if (saved.lastHost && !this.data.known.length) this.data.known = [saved.lastHost];
       if (from === legacy) this.flush();
     } catch { /* первый запуск или повреждённый файл */ }

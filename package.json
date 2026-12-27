@@ -2,13 +2,13 @@
   "name": "shtab",
   "productName": "Shtab",
   "version": "0.3.2",
-  "description": "Голосовой чат с демонстрацией экрана для локальной сети (Radmin VPN)",
+  "description": "Штаб",
   "author": "Shtab",
   "private": true,
   "main": "src/main/main.js",
   "scripts": {
     "start": "electron .",
-    "test": "node --test --test-force-exit --test-timeout=20000 test/server.test.js test/settings.test.js test/room.test.js test/updater.test.js test/radmin.test.js",
+    "test": "node --test --test-force-exit --test-timeout=20000 test/server.test.js test/settings.test.js test/room.test.js test/updater.test.js test/radmin.test.js test/autostart.test.js",
     "test:e2e": "node test/e2e.js",
     "dist": "node scripts/patch-portable.js && electron-builder --win portable"
   },

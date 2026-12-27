@@ -8,6 +8,12 @@ export const PRESETS = {
   '1440p60': { label: '1440p · 60 к/с', w: 2560, h: 1440, fps: 60, mbps: 16 },
 };
 export const CODECS = { H264: 'H.264', VP8: 'VP8', VP9: 'VP9', AV1: 'AV1' };
+// Чем жертвовать, когда не хватает канала или процессора: размером кадра или частотой.
+export const PRIORITIES = {
+  smooth: { label: 'Плавность: игры, видео', hint: 'motion', degrade: 'maintain-framerate' },
+  sharp: { label: 'Чёткость: текст, код, карты', hint: 'detail', degrade: 'maintain-resolution' },
+};
+const priorityOf = (s) => PRIORITIES[s.priority] || PRIORITIES.smooth;
 export const bitrateOf = (s) => s.bitrates[s.preset] || PRESETS[s.preset].mbps;
 
 const VIDEO = /^(H264|VP8|VP9|AV1|H265)$/i;
@@ -43,7 +49,7 @@ export class ScreenShare {
     this.id = crypto.randomUUID();
     this.video = stream.getVideoTracks()[0];
     this.audio = stream.getAudioTracks()[0] || null;
-    this.video.contentHint = 'motion';
+    this.video.contentHint = priorityOf(opts).hint;
     if (this.audio) this.audio.contentHint = 'music';
     this.video.onended = () => { if (this.stream === stream) this.stop(); };
     return { echo: !!this.audio && !this.audio.getSettings().restrictOwnAudio };
@@ -53,6 +59,7 @@ export class ScreenShare {
     if (!this.stream) return;
     const codecChanged = opts.codec !== this.opts.codec;
     this.opts = structuredClone(opts);
+    this.video.contentHint = priorityOf(opts).hint;
     await this.video.applyConstraints(this._videoConstraints()).catch((e) => console.error(e));
     for (const [id, l] of this.links) {
       if (codecChanged) this._serve(id, crypto.randomUUID()); else await this._tune(l);
@@ -63,7 +70,7 @@ export class ScreenShare {
 
   async _tune(link) {
     const s = link.video.sender, params = s.getParameters();
-    params.degradationPreference = 'maintain-framerate';
+    params.degradationPreference = priorityOf(this.opts).degrade;
     if (params.encodings[0]) Object.assign(params.encodings[0], this._encoding());
     await s.setParameters(params).catch((e) => console.error(e));
   }

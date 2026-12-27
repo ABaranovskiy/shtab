@@ -1,5 +1,5 @@
 'use strict';
-// Проверка на настоящих экземплярах приложения. node test/e2e.js [voice|screen] [путь к exe]
+// Проверка на настоящих экземплярах приложения. node test/e2e.js [voice|screen|extras] [путь к exe]
 const { _electron } = require('playwright-core');
 const { spawn } = require('child_process');
 const assert = require('node:assert');
@@ -21,7 +21,7 @@ async function until(what, fn, ms = 20000) {
   throw new Error(`не дождались: ${what} (последнее: ${last})`);
 }
 
-async function launch(name, port, patch = {}) {
+async function launch(name, port, patch = {}, extra = []) {
   const profile = `e2e-${process.pid}-${Buffer.from(name).toString("hex")}`;
   const dir = path.join(process.env.APPDATA, `Shtab-${profile}`);
   dirs.add(dir);
@@ -30,7 +30,7 @@ async function launch(name, port, patch = {}) {
   if (!fs.existsSync(path.join(dir, 'settings.json'))) fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ nick: name, port, aec: false, ns: false, agc: false, closeToTray: false, ...patch }));
   const app = await _electron.launch({
     executablePath: exe || require('electron'),
-    args: [...(exe ? [] : [ROOT]), `--profile=${profile}`, '--use-fake-device-for-media-stream', '--mute-audio'],
+    args: [...(exe ? [] : [ROOT]), `--profile=${profile}`, '--use-fake-device-for-media-stream', '--mute-audio', ...extra],
   });
   apps.add(app);
   // app.process() на Windows — это оболочка, поэтому берём настоящий pid.
@@ -169,6 +169,13 @@ async function screen() {
   await a.page.selectOption('#sharePanel .q', '720p30');
   await until('смена качества на лету', async () => (await stat()).video.frameHeight <= 720);
   log('ok: полный экран, смена качества на лету');
+  const tuning = () => a.page.evaluate(() => `${debugApp.share.video.contentHint} ${[...debugApp.share.links.values()][0].video.sender.getParameters().degradationPreference}`);
+  assert.equal(await tuning(), 'motion maintain-framerate');
+  await a.page.selectOption('#sharePanel .p', 'sharp');
+  await until('режим чёткости', async () => (await tuning()) === 'detail maintain-resolution');
+  const f1 = (await stat()).video.framesDecoded;
+  await until('видео идёт в режиме чёткости', async () => (await stat()).video.framesDecoded > f1 + 10);
+  log('ok: выбор между плавностью и чёткостью на лету');
   await b.page.evaluate(() => [...debugApp.viewer.views.values()][0].link.pc.close());
   await until('показ восстановлен', async () => (await stat()).video?.framesDecoded > 10);
   log('ok: показ восстановился после обрыва');
@@ -178,15 +185,75 @@ async function screen() {
   tone && tone.kill();
 }
 
+async function extras() {
+  const port = 17803;
+  const [a, b] = await Promise.all(['Аня', 'Боря'].map((n) => launch(n, port)));
+  await enter(a);
+  await enter(b);
+  await Promise.all([a, b].map((x) => linked(x, 1)));
+  const played = (c, name) => c.page.evaluate((k) => debugApp.sounds.last[k] || 0, name);
+  await until('сигнал о входе', () => played(a, 'join'));
+  await a.page.click('#bMic');
+  assert.ok(await played(a, 'micOff'));
+  await a.page.click('#bMic');
+  assert.ok(await played(a, 'micOn'));
+  log('ok: звуковые сигналы');
+
+  await until('пинг', async () => /^\d+ мс/.test(await li(a, 'Боря').locator('.net:not([hidden])').textContent({ timeout: 500 })));
+  log('ok: качество связи:', await li(a, 'Боря').locator('.net').textContent());
+
+  await a.page.click('#bChat');
+  await a.page.fill('#chatInput', 'сервер <b>тут</b>: https://example.com/a?b=1.');
+  await a.page.press('#chatInput', 'Enter');
+  await until('непрочитанное', async () => (await b.page.textContent('#unread')) === '1' && b.page.isVisible('#unread'));
+  assert.ok(await played(b, 'chat'));
+  await b.page.click('#bChat');
+  assert.ok(!(await b.page.isVisible('#unread')));
+  assert.equal(await b.page.textContent('#chatList p'), 'сервер <b>тут</b>: https://example.com/a?b=1.');
+  assert.equal(await b.page.getAttribute('#chatList a', 'href'), 'https://example.com/a?b=1');
+  assert.equal(await b.page.locator('#chatList p b').count(), 0, 'сообщение стало разметкой');
+  if (SHOTS) await b.page.screenshot({ path: path.join(SHOTS, 'chat.png') });
+  log('ok: чат, ссылки, счётчик непрочитанных');
+
+  const level = (db) => a.page.locator('#sVad').fill(String(db));
+  await a.page.click('#bGear');
+  await a.page.click('input[value=vad]');
+  await level(-50);
+  await hears(b, 'Аня');
+  if (SHOTS) { await a.page.locator('#vadBox').scrollIntoViewIfNeeded(); await a.page.screenshot({ path: path.join(SHOTS, 'vad.png') }); }
+  await level(0);
+  await sleep(800);
+  assert.ok((await maxLevel(b, 'Аня')) < 0.001, 'звук тише порога передаётся');
+  await level(-50);
+  await hears(b, 'Аня');
+  await a.page.click('#settings [data-close]');
+  await a.page.click('#bMic');
+  await sleep(800);
+  assert.ok((await maxLevel(b, 'Аня')) < 0.001, 'звук идёт при выключенном микрофоне');
+  await a.page.click('#bMic');
+  await hears(b, 'Аня');
+  log('ok: активация по голосу');
+
+  const c = await launch('Вова', port, { autoEnter: true }, ['--autostart']);
+  await Promise.all([a, b, c].map((x) => linked(x, 2)));
+  assert.equal(await c.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isVisible()), false, 'окно открылось при автозапуске');
+  await until('Вова виден с выключенным микрофоном', () => li(a, 'Вова').locator('.flags svg').count());
+  await hears(c, 'Боря');
+  assert.ok((await maxLevel(a, 'Вова')) < 0.001, 'после автовхода микрофон включён');
+  await c.page.evaluate(() => document.getElementById('bMic').click());
+  await hears(a, 'Вова');
+  log('ok: автозапуск в трей и автовход с выключенным микрофоном');
+}
+
 (async () => {
   const which = process.argv[2];
   if (!which) { // сценарии независимы — запускаем одновременно
-    const codes = await Promise.all(['voice', 'screen'].map((n) => new Promise((r) => spawn(process.execPath, [__filename, n], { stdio: 'inherit' }).on('exit', r))));
+    const codes = await Promise.all(['voice', 'screen', 'extras'].map((n) => new Promise((r) => spawn(process.execPath, [__filename, n], { stdio: 'inherit' }).on('exit', r))));
     process.exit(codes.some(Boolean) ? 1 : 0);
   }
   let code = 0;
   const guard = setTimeout(() => { console.error('Превышено время'); for (const a of apps) kill(a); process.exit(1); }, 110000);
-  try { await { voice, screen }[which](); log(which, 'ПРОЙДЕН'); }
+  try { await { voice, screen, extras }[which](); log(which, 'ПРОЙДЕН'); }
   catch (e) { console.error(`${which} ПРОВАЛЕН:`, e.message); code = 1; }
   clearTimeout(guard);
   await Promise.all([...apps].map((a) => Promise.race([a.close().catch(() => {}), sleep(4000).then(() => { kill(a); })])));
