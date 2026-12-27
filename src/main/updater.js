@@ -6,7 +6,10 @@ const os = require('os');
 const { spawn } = require('child_process');
 const { createHash } = require('crypto');
 
-const parts = (v) => /^v?(\d+)\.(\d+)\.(\d+)$/.exec(v)?.slice(1).map(Number);
+const CHECK_MS = 6 * 3600 * 1000;
+const RETRY_MS = 10 * 60 * 1000;
+
+const parts = (v) => /^(\d+)\.(\d+)\.(\d+)$/.exec(v)?.slice(1).map(Number);
 function newer(a, b) {
   const x = parts(a), y = parts(b);
   if (!x || !y) return false;
@@ -24,8 +27,8 @@ if ($env:SHTAB_ARGS) { Start-Process -FilePath $env:SHTAB_EXE -ArgumentList $env
 
 class Updater {
   // exe — путь к portable-файлу; без него (запуск из исходников) обновление выключено.
-  constructor({ api, assets, current, exe, fetch, onState }) {
-    Object.assign(this, { api, assets, current, exe, fetch, onState });
+  constructor({ manifest, assets, current, exe, fetch, onState }) {
+    Object.assign(this, { manifest, assets, current, exe, fetch, onState });
     this.state = { status: 'none' };
     this.file = exe && `${exe}.new`;
     if (exe) fs.rm(this.file, { force: true }, () => {});
@@ -33,19 +36,31 @@ class Updater {
 
   _set(state) { this.state = state; this.onState(state); }
 
+  // Проверяет сразу и дальше по расписанию; после неудачи повторяет раньше.
+  async watch() {
+    const r = await this.check();
+    if (r.result !== 'off') setTimeout(() => this.watch(), r.result === 'error' ? RETRY_MS : CHECK_MS);
+  }
+
+  // result: off (не portable) | latest | available | busy (уже качаем или скачали) | error
   async check() {
-    if (!this.exe || !['none', 'available'].includes(this.state.status)) return;
+    if (!this.exe) return { result: 'off' };
+    if (!['none', 'available'].includes(this.state.status)) return { result: 'busy', version: this.state.version };
     try {
-      const r = await this.fetch(this.api, { headers: { Accept: 'application/vnd.github+json' }, signal: AbortSignal.timeout(15000) });
-      if (!r.ok) return; // релизов ещё нет или GitHub недоступен
-      const rel = await r.json();
-      const version = String(rel.tag_name).replace(/^v/, '');
-      const asset = rel.assets?.find((a) => a.name === 'Shtab.exe');
-      const sha = /^sha256:([0-9a-f]{64})$/.exec(asset?.digest)?.[1];
-      if (!newer(version, this.current) || !sha || !asset.browser_download_url.startsWith(this.assets)) return;
-      this.asset = { url: asset.browser_download_url, sha, size: asset.size };
+      // Файл из релиза, а не api.github.com: у API лимит 60 запросов в час на IP.
+      const r = await this.fetch(this.manifest, { cache: 'no-store', signal: AbortSignal.timeout(15000) });
+      if (!r.ok) throw new Error(`GitHub ответил ${r.status}`);
+      const { version, sha256, size } = await r.json();
+      if (!parts(version) || !/^[0-9a-f]{64}$/.test(sha256) || !(size > 0)) throw new Error('непонятный ответ GitHub');
+      if (!['none', 'available'].includes(this.state.status)) return { result: 'busy', version: this.state.version };
+      if (!newer(version, this.current)) return { result: 'latest' };
+      this.asset = { url: `${this.assets}v${version}/Shtab.exe`, sha: sha256, size };
       this._set({ status: 'available', version });
-    } catch { /* нет интернета — проверим позже */ }
+      return { result: 'available', version };
+    } catch (e) {
+      const known = /GitHub/.test(e.message);
+      return { result: 'error', error: known ? e.message : 'нет связи с GitHub' };
+    }
   }
 
   async download() {

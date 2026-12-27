@@ -29,4 +29,11 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/Shtab.exe --title "Штаб ${GITHUB_REF_NAME#v}" --generate-notes
+        run: |
+          node -e "
+            const fs = require('fs'), b = fs.readFileSync('dist/Shtab.exe');
+            const sha256 = require('crypto').createHash('sha256').update(b).digest('hex');
+            fs.writeFileSync('dist/latest.json', JSON.stringify({ version: require('./package.json').version, sha256, size: b.length }));
+          "
+          cat dist/latest.json
+          gh release create "$GITHUB_REF_NAME" dist/Shtab.exe dist/latest.json --title "Штаб ${GITHUB_REF_NAME#v}" --generate-notes

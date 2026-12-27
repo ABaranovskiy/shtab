@@ -8,6 +8,7 @@ contextBridge.exposeInMainWorld('shtab', {
   leave: call('leave'),
   send: call('send'),
   update: call('update'),
+  updateCheck: call('update-check'),
   updateState: call('update-state'),
   sources: call('sources'),
   pick: call('pick'),

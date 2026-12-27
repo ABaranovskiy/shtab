@@ -56,7 +56,7 @@
   },
   "license": "MIT",
   "update": {
-    "api": "https://api.github.com/repos/ABaranovskiy/shtab/releases/latest",
+    "manifest": "https://github.com/ABaranovskiy/shtab/releases/latest/download/latest.json",
     "assets": "https://github.com/ABaranovskiy/shtab/releases/download/"
   }
 }

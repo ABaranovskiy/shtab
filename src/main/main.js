@@ -129,6 +129,7 @@ function setupIpc() {
   // Ошибку возвращаем значением: Electron добавляет к исключениям служебный английский текст.
   handle('enter', (o) => enterRoom(o).then((welcome) => ({ welcome }), (e) => ({ error: e.message })));
   handle('leave', leaveRoom);
+  handle('update-check', () => updater.check());
   handle('update-state', () => updater.state);
   handle('update', async () => {
     if (updater.state.status !== 'ready') return updater.download();
@@ -183,8 +184,7 @@ app.whenReady().then(() => {
     ...pkg.update, current: app.getVersion(), exe: process.env.PORTABLE_EXECUTABLE_FILE,
     fetch: (url, o) => net.fetch(url, o), onState: (s) => emit('update', s),
   });
-  updater.check();
-  setInterval(() => updater.check(), 6 * 3600 * 1000);
+  updater.watch();
 
   setupIpc();
   createWindow();

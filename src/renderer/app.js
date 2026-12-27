@@ -413,6 +413,7 @@ async function openSettings() {
   $('sTray').onchange = () => save({ closeToTray: $('sTray').checked });
   $('version').textContent = `Штаб ${version}`;
   renderHk();
+  $('checkResult').textContent = '';
   $('settings').showModal();
   if (!audio.micStream) await openMic(); // чтобы был виден уровень
   fillDevices();
@@ -439,6 +440,19 @@ function renderUpdate(u) {
 }
 $('update').querySelector('button').onclick = () => { updateWanted = true; api.update(); };
 api.updateState().then(renderUpdate);
+$('checkUpdate').onclick = async () => {
+  $('checkUpdate').disabled = true;
+  $('checkResult').textContent = 'Проверяем…';
+  const { result, version: v, error } = await api.updateCheck();
+  $('checkResult').textContent = {
+    latest: 'У вас последняя версия',
+    available: `Вышла версия ${v}. Кнопка «Обновить» — вверху главного окна`,
+    busy: `Версия ${v} уже загружается или загружена`,
+    off: 'Обновление работает только в Shtab.exe',
+    error: `Не удалось проверить: ${error}`,
+  }[result];
+  $('checkUpdate').disabled = false;
+};
 
 // ---------- События главного процесса ----------
 api.onEvent(({ type, data }) => {

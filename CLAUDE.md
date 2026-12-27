@@ -10,13 +10,13 @@
 2. Закоммитить всё: `npm version` требует чистого рабочего дерева.
 3. `npm version patch` (исправления) или `npm version minor` (новые функции). Команда сама меняет версию, создаёт коммит и тег `vX.Y.Z`; руками версию не править.
 4. `git push --follow-tags`.
-5. GitHub Actions (`.github/workflows/build.yml`) за 3–5 минут соберёт `Shtab.exe` и опубликует релиз. Дождаться и проверить: `https://api.github.com/repos/ABaranovskiy/shtab/releases/latest` должен отдавать новый `tag_name` и файл `Shtab.exe` с `digest`. Не опрашивать api.github.com в цикле: без входа лимит 60 запросов в час на IP, и его же расходует проверка обновлений в Штабе пользователя. Ждать, проверяя `https://github.com/ABaranovskiy/shtab/releases/latest` (перенаправляет на свежий тег), или смотреть через GitHub MCP.
+5. GitHub Actions (`.github/workflows/build.yml`) за 3–5 минут соберёт `Shtab.exe` и `latest.json` и опубликует релиз. Дождаться и проверить: `https://github.com/ABaranovskiy/shtab/releases/latest/download/latest.json` должен отдавать новую версию. Не опрашивать api.github.com в цикле: лимит 60 запросов в час на IP, а Штабы 0.3.0 и 0.3.1 проверяют обновления через него же.
 
 `gh` на этом компьютере не установлен, создавать релиз вручную не нужно. Локальный `npm run dist` нужен только для проверки сборки.
 
 ## Нельзя сломать
 
-- Имя файла в релизе — ровно `Shtab.exe`, тег — `vX.Y.Z`: по ним обновление находит новую версию (`src/main/updater.js`, поле `update` в package.json). Без `digest` от GitHub обновление не предложат.
+- В релизе должны быть ровно `Shtab.exe` и `latest.json` (версия, SHA-256, размер), тег — `vX.Y.Z`: по ним обновление находит новую версию (`src/main/updater.js`, поле `update` в package.json).
 - При несовместимом изменении обмена между участниками увеличить `PROTOCOL` в `src/main/server.js`: старые и новые версии перестанут соединяться и попросят обновиться.
 - `scripts/patch-portable.js` правит шаблон portable в electron-builder, чтобы повторный запуск не стирал файлы работающей программы. После обновления electron-builder проверить, что он применяется.
 - Репозиторий публичный: никаких личных адресов, почты и токенов в коде и коммитах. Почта коммитов в этом репозитории — noreply-адрес GitHub (задана в локальном git config).

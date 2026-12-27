@@ -6,24 +6,27 @@ const { createHash } = require('crypto');
 const { spawnSync } = require('child_process');
 const { Updater, newer } = require('../src/main/updater');
 
-async function setup(t, { tag = 'v1.1.0', digest, current = '1.0.0', url } = {}) {
+async function setup(t, { version = '1.1.0', sha256, current = '1.0.0', status = 200, raw } = {}) {
   const body = Buffer.alloc(300000, 'x');
   const sha = createHash('sha256').update(body).digest('hex');
   const srv = http.createServer((q, r) => {
-    if (q.url === '/dl/Shtab.exe') return r.end(body);
-    r.end(JSON.stringify({ tag_name: tag, assets: [{ name: 'Shtab.exe', size: body.length, digest: digest || `sha256:${sha}`, browser_download_url: url || `${base}/dl/Shtab.exe` }] }));
+    if (q.url === '/latest.json') { r.statusCode = opts.status; return r.end(raw ?? JSON.stringify({ version, sha256: sha256 || sha, size: body.length })); }
+    if (q.url === `/dl/v${version}/Shtab.exe`) return r.end(body);
+    r.statusCode = 404;
+    return r.end();
   });
+  const opts = { status };
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${srv.address().port}`;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shtab-upd-'));
   t.after(() => { srv.closeAllConnections(); srv.close(); fs.rmSync(dir, { recursive: true, force: true }); });
   const states = [];
-  const u = new Updater({ api: `${base}/latest`, assets: `${base}/dl/`, current, exe: path.join(dir, 'Shtab.exe'), fetch, onState: (s) => states.push(s) });
-  return { u, states, body };
+  const u = new Updater({ manifest: `${base}/latest.json`, assets: `${base}/dl/`, current, exe: path.join(dir, 'Shtab.exe'), fetch, onState: (s) => states.push(s) });
+  return { u, states, body, opts };
 }
 
 test('сравнение версий', () => {
-  assert.ok(newer('0.10.0', '0.9.9') && newer('v1.0.0', '0.9.0'));
+  assert.ok(newer('0.10.0', '0.9.9') && newer('1.0.0', '0.9.0'));
   assert.ok(!newer('1.0.0', '1.0.0') && !newer('0.9.0', '1.0.0') && !newer('2.0.0-beta', '1.0.0') && !newer('undefined', '1.0.0'));
 });
 
@@ -38,7 +41,7 @@ test('находит, скачивает и проверяет обновлен�
 });
 
 test('повреждённый файл не устанавливается', async (t) => {
-  const { u } = await setup(t, { digest: `sha256:${'0'.repeat(64)}` });
+  const { u } = await setup(t, { sha256: '0'.repeat(64) });
   await u.check();
   await u.download();
   assert.equal(u.state.status, 'available');
@@ -46,12 +49,19 @@ test('повреждённый файл не устанавливается', as
   assert.equal(await u.apply(1), false);
 });
 
-test('та же версия, чужая ссылка и отсутствие суммы игнорируются', async (t) => {
-  for (const o of [{ tag: 'v1.0.0' }, { url: 'http://evil.example/Shtab.exe' }, { digest: 'нет' }]) {
-    const { u } = await setup(t, o);
-    await u.check();
+test('последняя версия, ошибки и повтор после ошибки', async (t) => {
+  const same = await setup(t, { version: '1.0.0' });
+  assert.deepEqual(await same.u.check(), { result: 'latest' });
+  for (const raw of ['не json', '{}', '{"version":"../../evil","sha256":"00","size":1}']) {
+    const { u } = await setup(t, { raw });
+    assert.equal((await u.check()).result, 'error');
     assert.equal(u.state.status, 'none');
   }
+  const { u, opts } = await setup(t, { status: 403 });
+  assert.deepEqual(await u.check(), { result: 'error', error: 'GitHub ответил 403' });
+  opts.status = 200;
+  assert.deepEqual(await u.check(), { result: 'available', version: '1.1.0' });
+  assert.deepEqual(await new Updater({ onState() {} }).check(), { result: 'off' });
 });
 
 test('файл заменяется после выхода программы', { skip: process.platform !== 'win32' }, async (t) => {
