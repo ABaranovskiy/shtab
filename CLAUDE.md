@@ -10,7 +10,7 @@
 2. Закоммитить всё: `npm version` требует чистого рабочего дерева.
 3. `npm version patch` (исправления) или `npm version minor` (новые функции). Команда сама меняет версию, создаёт коммит и тег `vX.Y.Z`; руками версию не править.
 4. `git push --follow-tags`.
-5. GitHub Actions (`.github/workflows/build.yml`) за 3–5 минут соберёт `Shtab.exe` и опубликует релиз. Дождаться и проверить: `https://api.github.com/repos/ABaranovskiy/shtab/releases/latest` должен отдавать новый `tag_name` и файл `Shtab.exe` с `digest`.
+5. GitHub Actions (`.github/workflows/build.yml`) за 3–5 минут соберёт `Shtab.exe` и опубликует релиз. Дождаться и проверить: `https://api.github.com/repos/ABaranovskiy/shtab/releases/latest` должен отдавать новый `tag_name` и файл `Shtab.exe` с `digest`. Не опрашивать api.github.com в цикле: без входа лимит 60 запросов в час на IP, и его же расходует проверка обновлений в Штабе пользователя. Ждать, проверяя `https://github.com/ABaranovskiy/shtab/releases/latest` (перенаправляет на свежий тег), или смотреть через GitHub MCP.
 
 `gh` на этом компьютере не установлен, создавать релиз вручную не нужно. Локальный `npm run dist` нужен только для проверки сборки.
 
