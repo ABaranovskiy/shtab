@@ -85,6 +85,8 @@ export class VoiceMesh {
       rtt: pair?.currentRoundTripTime === undefined ? null : Math.round(pair.currentRoundTripTime * 1000),
       lossIn: total > 0 ? Math.round((lost / total) * 100) : 0,
       lossOut,
+      // Последний отчёт собеседника, без усреднения: по нему уступает канал демонстрация.
+      report: out?.fractionLost === undefined ? null : { loss: out.fractionLost, at: out.timestamp },
     };
   }
 
@@ -95,7 +97,7 @@ export class VoiceMesh {
     const link = new Link({
       sid,
       send: (d) => this.sendTo(id, { k: 'voice', ...d }),
-      onState: (s) => { if (s === 'failed') this._repair(id); this.onChange(); },
+      onState: (s) => { console.info('voice', id.slice(0, 4), s); if (s === 'failed') this._repair(id); this.onChange(); },
       onTrack: (e) => { e.receiver.jitterBufferTarget = 0; this.onTrack(id, e.track); },
     });
     p.link = link;

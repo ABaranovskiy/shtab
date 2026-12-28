@@ -9,10 +9,14 @@ const DEFAULTS = {
   aec: true, ns: true, agc: true,
   inputMode: 'voice', // 'voice' | 'vad' (по громкости) | 'ptt'
   vad: -40, // порог для 'vad', дБ
-  hotkeys: { ptt: null, mute: null, deafen: null },
+  hotkeys: { ptt: null, mute: null, deafen: null, overlay: null },
   volumes: {}, // ник в нижнем регистре -> {v: 0..2, m: bool, s: громкость демонстрации 0..1}
   share: { preset: '1080p60', bitrates: {}, codec: 'H264', audio: true, priority: 'smooth' }, // priority: 'smooth' | 'sharp'
   closeToTray: true,
+  overlay: true, // кто говорит — поверх игры
+  overlayPos: 'tl', // угол экрана: t/b — сверху/снизу, l/r — слева/справа
+  muteHint: true, // «Вас не слышно», когда говорят с выключенным микрофоном
+  flash: true, // мигать значком при сообщении в чате
   sounds: true,
   theme: 'auto', // новогоднее оформление: 'auto' (по календарю) | 'winter' | 'plain'
   autostart: false,

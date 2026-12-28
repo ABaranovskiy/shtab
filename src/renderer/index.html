@@ -47,6 +47,7 @@
   <p id="alone">Пока никого нет. Друзьям достаточно нажать «Подключиться».</p>
   <section id="sharePanel" hidden>
     <div class="row"><strong>Вы показываете экран</strong><span id="viewers"></span></div>
+    <p id="reduced" hidden></p>
     <div data-quality></div>
     <button id="stopShare" class="danger">Остановить показ</button>
   </section>
@@ -55,6 +56,7 @@
     <div id="attach" hidden><img alt="Картинка к отправке"><span>Отправить картинку?</span><button type="button" aria-label="Убрать картинку">✕</button></div>
     <form id="chatForm"><button type="button" id="pickImage" title="Картинка из файла. Снимок экрана: Win+Shift+S, затем Ctrl+V" aria-label="Выбрать картинку"><svg><use href="#i-image"/></svg></button><input type="file" id="imageFile" accept="image/*" hidden><textarea id="chatInput" rows="1" placeholder="Сообщение или Ctrl+V" aria-label="Сообщение"></textarea><button class="primary">Отправить</button></form>
   </section>
+  <p id="unheard" role="status" hidden>Вас не слышно: микрофон выключен</p>
   <nav>
     <button id="bMic"><svg><use href="#i-mic"/></svg></button>
     <button id="bDeaf"><svg><use href="#i-sound"/></svg></button>
@@ -104,6 +106,18 @@
   <div class="hk"><span>Говорить</span><button type="button" data-hk="ptt"></button><button type="button" data-hkx="ptt" aria-label="Убрать клавишу">✕</button></div>
   <div class="hk"><span>Микрофон вкл/выкл</span><button type="button" data-hk="mute"></button><button type="button" data-hkx="mute" aria-label="Убрать клавишу">✕</button></div>
   <div class="hk"><span>Звук вкл/выкл</span><button type="button" data-hk="deafen"></button><button type="button" data-hkx="deafen" aria-label="Убрать клавишу">✕</button></div>
+  <div class="hk"><span>Оверлей вкл/выкл</span><button type="button" data-hk="overlay"></button><button type="button" data-hkx="overlay" aria-label="Убрать клавишу">✕</button></div>
+  <h3>Оверлей поверх игр</h3>
+  <label class="check"><input type="checkbox" id="sOverlay"> Показывать, кто говорит, когда Штаб не на переднем плане</label>
+  <label class="field">Место на экране<select id="sOverlayPos">
+    <option value="tl">Слева сверху</option>
+    <option value="tr">Справа сверху</option>
+    <option value="bl">Слева снизу</option>
+    <option value="br">Справа снизу</option>
+  </select></label>
+  <h3>Подсказки</h3>
+  <label class="check"><input type="checkbox" id="sHint"> Предупреждать, если говорю с выключенным микрофоном</label>
+  <label class="check"><input type="checkbox" id="sFlash"> Мигать значком при сообщении в чате</label>
   <h3>Звуковые сигналы</h3>
   <label class="check"><input type="checkbox" id="sSounds"> Микрофон, вход и выход друзей, показ экрана, чат</label>
   <h3>Оформление</h3>
@@ -118,6 +132,8 @@
   <label class="check"><input type="checkbox" id="sEnter"> Сразу входить в комнату с выключенным микрофоном</label>
   <h3>Обновления</h3>
   <div class="hk"><span id="checkResult" role="status"></span><button type="button" id="checkUpdate">Проверить обновления</button></div>
+  <h3>Если что-то не работает</h3>
+  <div class="hk"><span>Отчёт без ников и адресов</span><button type="button" id="copyDiag">Скопировать диагностику</button></div>
   <div class="actions"><span id="version"></span><button type="button" class="primary" data-close>Готово</button></div>
 </dialog>
 

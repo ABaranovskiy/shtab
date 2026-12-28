@@ -28,7 +28,7 @@ async function launch(name, port, patch = {}, extra = []) {
   dirs.add(dir);
   fs.mkdirSync(dir, { recursive: true });
   // Обработку отключаем: шумоподавление вырезает тестовый писк.
-  if (!fs.existsSync(path.join(dir, 'settings.json'))) fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ nick: name, port, aec: false, ns: false, agc: false, closeToTray: false, ...patch }));
+  if (!fs.existsSync(path.join(dir, 'settings.json'))) fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ nick: name, port, aec: false, ns: false, agc: false, closeToTray: false, overlay: false, ...patch }));
   const app = await _electron.launch({
     executablePath: exe || require('electron'),
     args: [...(exe ? [] : [ROOT]), `--profile=${profile}`, '--use-fake-device-for-media-stream', '--mute-audio', ...extra],
@@ -192,6 +192,17 @@ async function screen() {
   const f1 = (await stat()).video.framesDecoded;
   await until('видео идёт в режиме чёткости', async () => (await stat()).video.framesDecoded > f1 + 10);
   log('ok: выбор между плавностью и чёткостью на лету');
+  const rate = () => a.page.evaluate(() => [...debugApp.share.links.values()][0].video.sender.getParameters().encodings[0].maxBitrate);
+  const voiceLoss = (loss, at) => a.page.evaluate(([l, t]) => debugApp.share.voiceReport([...debugApp.share.links.keys()][0], { loss: l, at: t }), [loss, at]);
+  const full = await rate();
+  await voiceLoss(0.1, 1);
+  await until('видео уступило голосу', async () => (await rate()) === full / 2);
+  assert.match(await a.page.textContent('#reduced:not([hidden])'), /Боря/);
+  if (SHOTS) await a.page.screenshot({ path: path.join(SHOTS, 'reduced.png') });
+  for (let i = 2; i < 40; i++) await voiceLoss(0, i);
+  await until('качество вернулось', async () => (await rate()) === full);
+  assert.ok(!(await a.page.isVisible('#reduced')));
+  log('ok: демонстрация уступает канал голосу и возвращает качество');
   await b.page.evaluate(() => [...debugApp.viewer.views.values()][0].link.pc.close());
   await until('показ восстановлен', async () => (await stat()).video?.framesDecoded > 10);
   log('ok: показ восстановился после обрыва');
@@ -273,12 +284,78 @@ async function extras() {
   await hears(b, 'Аня');
   log('ok: активация по голосу');
 
+  await a.page.click('#bMic');
+  await until('уровень виден при выключенном микрофоне', () => a.page.evaluate(() => debugApp.audio.micLouder(0.003)));
+  assert.ok(!(await a.page.isVisible('#unheard')), 'подсказка от короткого писка');
+  await a.page.evaluate(() => { debugApp.audio.micLouder = () => true; }); // тестовый писк короче речи
+  await a.page.waitForSelector('#unheard:not([hidden])', { timeout: 8000 });
+  assert.ok(await played(a, 'unheard'));
+  if (SHOTS) await a.page.screenshot({ path: path.join(SHOTS, 'unheard.png') });
+  await a.page.click('#bMic');
+  assert.ok(!(await a.page.isVisible('#unheard')), 'подсказка осталась после включения микрофона');
+  await sleep(2500);
+  assert.ok(!(await a.page.isVisible('#unheard')), 'подсказка при включённом микрофоне');
+  log('ok: подсказка «Вас не слышно»');
+
+  // Оверлей: виден, только когда главное окно не на переднем плане, и выключается.
+  const over = () => a.app.evaluate(async ({ BrowserWindow }) => {
+    const w = BrowserWindow.getAllWindows().find((x) => x.webContents.getURL().endsWith('overlay.html'));
+    return w ? { visible: w.isVisible(), top: w.isAlwaysOnTop(), focusable: w.isFocusable(), at: w.getBounds(), text: await w.webContents.executeJavaScript('document.body.innerText') } : null;
+  });
+  const main = (fn) => a.app.evaluate(({ BrowserWindow }, f) => { BrowserWindow.getAllWindows().find((x) => x.webContents.getURL().endsWith('index.html'))[f](); }, fn);
+  assert.equal(await over(), null, 'выключенный оверлей создал окно');
+  await a.page.click('#bGear');
+  await a.page.check('#sOverlay');
+  await until('место оверлея показано', async () => { const o = await over(); return o?.visible && o.text.includes('Оверлей будет здесь'); });
+  const left = (await over()).at.x;
+  await a.page.selectOption('#sOverlayPos', 'br');
+  await until('оверлей переехал', async () => (await over()).at.x > left);
+  if (SHOTS) { await a.page.locator('#sOverlay').scrollIntoViewIfNeeded(); await a.page.screenshot({ path: path.join(SHOTS, 'overlay-settings.png') }); }
+  await a.page.click('#settings [data-close]');
+  await main('minimize');
+  await until('в оверлее виден говорящий', async () => { const o = await over(); return o.visible && o.top && !o.focusable && o.text.trim() === 'Боря'; });
+  if (SHOTS) for (const w of a.app.windows()) if (w.url().endsWith('overlay.html')) await w.screenshot({ path: path.join(SHOTS, 'overlay.png') });
+  await b.page.click('#bMic');
+  await until('никто не говорит — оверлей скрыт', async () => !(await over()).visible);
+  await b.page.click('#bMic');
+  await until('оверлей снова виден', async () => (await over()).visible);
+  await a.page.evaluate(() => shtab.overlayToggle()); // то же делают клавиша и меню в трее
+  await until('оверлей выключен', async () => (await over()) === null);
+  await sleep(1500);
+  assert.equal(await over(), null, 'выключенный оверлей вернулся');
+  assert.equal(await a.page.evaluate(() => debugApp.S.overlay), false);
+  log('ok: оверлей показывает говорящего и выключается');
+
+  await a.app.evaluate(({ BrowserWindow }) => { const w = BrowserWindow.getAllWindows()[0]; globalThis.flashes = []; const f = w.flashFrame; w.flashFrame = (on) => { globalThis.flashes.push(on); f.call(w, on); }; });
+  await b.page.fill('#chatInput', 'ау');
+  await b.page.press('#chatInput', 'Enter');
+  await until('значок мигает', () => a.app.evaluate(() => globalThis.flashes.includes(true)));
+  await main('restore');
+  await main('focus');
+  log('ok: значок мигает при сообщении');
+
+  await a.page.click('#bGear');
+  // Буфер обмена пользователя не трогаем: перехватываем запись.
+  await a.app.evaluate(({ clipboard }) => { clipboard.writeText = (t) => { globalThis.copied = t; }; });
+  await a.page.click('#copyDiag');
+  const report = await until('диагностика', () => a.app.evaluate(() => globalThis.copied));
+  await a.page.click('#settings [data-close]');
+  for (const secret of ['Аня', 'Боря', ip, os.homedir()]) if (secret !== '127.0.0.1') assert.ok(!report.includes(secret), `в отчёте есть ${secret}`);
+  assert.match(report, /"voice": "connected"/);
+  assert.match(report, /voice \w{4} connected/);
+  if (SHOTS) fs.writeFileSync(path.join(SHOTS, 'report.txt'), report);
+  log('ok: диагностика без ников и адресов');
+
   const c = await launch('Вова', port, { autoEnter: true }, ['--autostart']);
   await Promise.all([a, b, c].map((x) => linked(x, 2)));
   assert.equal(await c.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isVisible()), false, 'окно открылось при автозапуске');
   await until('Вова виден с выключенным микрофоном', () => li(a, 'Вова').locator('.flags svg').count());
   await hears(c, 'Боря');
   assert.ok((await maxLevel(a, 'Вова')) < 0.001, 'после автовхода микрофон включён');
+  await c.app.evaluate(({ Tray }) => { globalThis.blinks = 0; const f = Tray.prototype.setImage; Tray.prototype.setImage = function (i) { if (i.isEmpty()) globalThis.blinks++; return f.call(this, i); }; });
+  await b.page.fill('#chatInput', 'ау');
+  await b.page.press('#chatInput', 'Enter');
+  await until('значок в трее мигает', () => c.app.evaluate(() => globalThis.blinks >= 2));
   await c.page.evaluate(() => document.getElementById('bMic').click());
   await hears(a, 'Вова');
   log('ok: автозапуск в трей и автовход с выключенным микрофоном');
@@ -319,6 +396,9 @@ async function badnet() {
   const lost = (y.bad - x.bad) / (y.all - x.all);
   log(`   потери 20%: испорчено ${(lost * 100).toFixed(1)}% звука, ${(((y.bytes - x.bytes) * 8) / (y.t - x.t)).toFixed(0)} кбит/с`);
   check(lost < 0.1, 'при потерях 20% голос слышен почти целиком');
+  const rep = await a.page.evaluate(async () => (await debugApp.mesh.quality([...debugApp.mesh.peers.keys()][0])).report);
+  log('   отчёт о потерях:', JSON.stringify(rep));
+  check(rep.loss >= 0.05 && rep.at > 0, 'потери голоса видны показывающему');
   const t = performance.now();
   await pasteImage(a, 480, 270);
   await until('картинка дошла при потерях', () => gotImage(b, 480), 30000);

@@ -16,5 +16,9 @@ contextBridge.exposeInMainWorld('shtab', {
   tray: call('tray'),
   autostart: call('autostart'),
   openLink: call('open-link'),
+  overlay: call('overlay'),
+  overlayToggle: call('overlay-toggle'),
+  flash: call('flash'),
+  diagnostics: call('diagnostics'),
   onEvent: (cb) => { ipcRenderer.on('event', (_e, m) => cb(m)); },
 });

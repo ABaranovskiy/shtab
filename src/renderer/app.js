@@ -131,6 +131,9 @@ function pushState() {
   api.tray({ inRoom: !!me, muted: muted || deafened, deafened });
 }
 function setAudioState(m, d) {
+  hintScore = 0;
+  hintSaid = false;
+  showHint(false);
   muted = m; deafened = d;
   applyMic();
   audio.setDeafened(deafened);
@@ -153,6 +156,40 @@ function onPtt(down) {
   clearTimeout(pttTimer);
   if (down) { pttDown = true; applyMic(); }
   else pttTimer = setTimeout(() => { pttDown = false; applyMic(); }, 200); // чтобы не обрезать конец фразы
+}
+
+// ---------- «Вас не слышно» ----------
+const HINT_AFTER = 1000, HINT_MS = 4000;
+let hintScore = 0, hintTimer, hinting = false;
+let hintSaid = false; // звуковой сигнал — один раз на каждое выключение микрофона
+function showHint(on) {
+  clearTimeout(hintTimer);
+  if (on) hintTimer = setTimeout(showHint, HINT_MS, false);
+  hinting = on;
+  $('unheard').hidden = !on;
+}
+// Копим время речи: короткий кашель или щелчок не считается. При выключенном звуке и рации молчат нарочно.
+function watchHint(ms) {
+  const on = S.muteHint && muted && !deafened && S.inputMode !== 'ptt';
+  if (!on) { hintScore = 0; if (hinting) showHint(false); return; }
+  const level = S.inputMode === 'vad' ? 10 ** (S.vad / 20) : 0.02;
+  if (audio.micLouder(level)) hintScore = Math.min(HINT_AFTER, hintScore + ms * 2); // между слогами бывает тихо
+  else hintScore = Math.max(0, hintScore - ms);
+  if (hintScore < HINT_AFTER) return;
+  if (!hintSaid) { hintSaid = true; sounds.play('unheard'); }
+  showHint(true);
+}
+
+// ---------- Оверлей ----------
+let overlaySent = '';
+const LINGER_MS = 700; // чтобы имя не мелькало между словами
+function updateOverlay() {
+  const now = performance.now();
+  const names = !me || deafened ? [] : [...people.values()].filter((p) => now - (p.spoke || -Infinity) < LINGER_MS && volumeFor(p.nick) > 0).map((p) => p.nick);
+  const state = { names, warn: !!me && hinting }, key = JSON.stringify(state);
+  if (key === overlaySent) return;
+  overlaySent = key;
+  api.overlay(state);
 }
 
 // ---------- Вход ----------
@@ -216,6 +253,7 @@ function leaveUi(reason) {
   people.clear();
   $('people').replaceChildren();
   me = null;
+  showHint(false);
   setOnline(false);
   audio.closeMic();
   for (const d of document.querySelectorAll('dialog[open]')) d.close();
@@ -333,8 +371,14 @@ function renderControls() {
 setInterval(() => {
   if (me) {
     self?.el?.classList.toggle('speaking', audio.micSpeaking() && micLive());
-    for (const p of people.values()) p.el?.classList.toggle('speaking', audio.peerSpeaking(p.id));
+    for (const p of people.values()) {
+      const on = audio.peerSpeaking(p.id);
+      if (on) p.spoke = performance.now();
+      p.el?.classList.toggle('speaking', on);
+    }
+    watchHint(80);
   }
+  updateOverlay();
   if ($('settings').open) {
     if (!me) audio.micSpeaking();
     const l = audio.micMeter?.level || 0;
@@ -349,6 +393,7 @@ setInterval(() => {
 setInterval(async () => {
   for (const p of [...people.values()]) {
     const q = await mesh.quality(p.id).catch(() => null);
+    if (q?.report) share.voiceReport(p.id, q.report);
     const el = p.el?.querySelector('.net');
     if (!el) continue;
     el.hidden = q?.rtt == null;
@@ -364,9 +409,10 @@ setInterval(async () => {
 }, 2000);
 
 // ---------- Чат ----------
+const chatArrived = () => { friendSound('chat'); api.flash(); };
 const images = new Images({
   send: signal,
-  onImage: async (from, blob) => { const nick = people.get(from)?.nick; if (nick && await chat.receiveImage(nick, blob)) friendSound('chat'); },
+  onImage: async (from, blob) => { const nick = people.get(from)?.nick; if (nick && await chat.receiveImage(nick, blob)) chatArrived(); },
 });
 const chat = new Chat({
   panel: $('chat'), list: $('chatList'), form: $('chatForm'), input: $('chatInput'), attach: $('attach'),
@@ -491,6 +537,9 @@ function renderShare() {
   const names = share.viewers.map((id) => people.get(id)?.nick).filter(Boolean);
   $('viewers').textContent = names.length ? `Зрителей: ${names.length}` : 'Пока никто не смотрит';
   $('viewers').title = names.join(', ');
+  const reduced = share.reduced.map((id) => people.get(id)?.nick).filter(Boolean);
+  $('reduced').hidden = !reduced.length;
+  $('reduced').textContent = `Картинка временно снижена, чтобы доходил голос: ${reduced.join(', ')}`;
 }
 
 // ---------- Настройки ----------
@@ -548,6 +597,15 @@ async function openSettings() {
   }
   $('sTray').checked = S.closeToTray;
   $('sTray').onchange = () => save({ closeToTray: $('sTray').checked });
+  $('sOverlay').checked = S.overlay;
+  $('sOverlay').onchange = () => { save({ overlay: $('sOverlay').checked }); $('sOverlayPos').disabled = !S.overlay; };
+  $('sOverlayPos').value = S.overlayPos;
+  $('sOverlayPos').disabled = !S.overlay;
+  $('sOverlayPos').onchange = () => save({ overlayPos: $('sOverlayPos').value });
+  $('sHint').checked = S.muteHint;
+  $('sHint').onchange = () => save({ muteHint: $('sHint').checked });
+  $('sFlash').checked = S.flash;
+  $('sFlash').onchange = () => save({ flash: $('sFlash').checked });
   $('sSounds').checked = S.sounds;
   $('sSounds').onchange = () => { save({ sounds: $('sSounds').checked }); sounds.play('micOn'); };
   $('sTheme').value = S.theme;
@@ -572,6 +630,19 @@ for (const b of document.querySelectorAll('[data-close]')) b.onclick = () => b.c
 $('bMic').onclick = toggleMute;
 $('bDeaf').onclick = toggleDeafen;
 $('bLeave').onclick = leave;
+
+// ---------- Диагностика ----------
+$('copyDiag').onclick = async () => {
+  const peers = await Promise.all([...people.values()].map(async (p) => {
+    const pc = mesh.peers.get(p.id)?.link?.pc, q = await mesh.quality(p.id).catch(() => null);
+    return { id: p.id.slice(0, 4), voice: pc?.connectionState ?? 'нет', rtt: q?.rtt, lossIn: q?.lossIn, lossOut: q?.lossOut, state: { ...p.state, share: !!p.state.share } };
+  }));
+  await api.diagnostics({
+    inRoom: !!me, online, muted, deafened, mic: !!audio.micStream, micLevel: Number((audio.micMeter?.level || 0).toFixed(4)),
+    playback: audio.ctx.state, sharing: !!share.stream, viewers: share.viewers.length, watching: viewer.views.size, peers,
+  });
+  toast('Диагностика скопирована: вставьте её в сообщение');
+};
 
 // ---------- Обновление ----------
 let updateWanted = false;
@@ -605,7 +676,14 @@ $('checkUpdate').onclick = async () => {
 // ---------- События главного процесса ----------
 api.onEvent(({ type, data }) => {
   if (type === 'update') return renderUpdate(data);
+  if (type === 'settings') { // оверлей переключили в трее или клавишей
+    Object.assign(S, data);
+    $('sOverlay').checked = S.overlay;
+    $('sOverlayPos').disabled = !S.overlay;
+    return;
+  }
   if (type === 'hotkey') {
+    if (data.action === 'overlay') { if (data.down) api.overlayToggle(); return; }
     if (data.action === 'ptt') onPtt(data.down);
     else if (data.down && me) (data.action === 'mute' ? toggleMute : toggleDeafen)();
   }
@@ -624,7 +702,7 @@ function onRoomEvent({ type, data }) {
       const d = data.data;
       if (d.k === 'voice') mesh.receive(data.from, d);
       else if (d.k === 'image') { if (people.has(data.from)) images.receive(data.from, d); }
-      else if (d.k === 'chat') { const p = people.get(data.from); if (p && chat.receive(p.nick, d.text)) friendSound('chat'); }
+      else if (d.k === 'chat') { const p = people.get(data.from); if (p && chat.receive(p.nick, d.text)) chatArrived(); }
       else if (d.k === 'screen') (d.role === 'viewer' ? share : viewer).receive(data.from, d);
     }
   }

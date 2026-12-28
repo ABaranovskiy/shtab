@@ -1,5 +1,6 @@
 // Демонстрация экрана. Видео уходит только тем, кто открыл просмотр, — так экономится канал.
 import { Link, addFmtp } from './link.js';
+import { Throttle } from './throttle.js';
 
 export const PRESETS = {
   '720p30': { label: '720p · 30 к/с', w: 1280, h: 720, fps: 30, mbps: 4 },
@@ -22,6 +23,7 @@ export class ScreenShare {
   constructor({ send, onStop, onViewers }) {
     Object.assign(this, { sendTo: send, onStop, onViewers });
     this.links = new Map(); // id зрителя -> Link
+    this.throttles = new Map(); // id зрителя -> Throttle
     this.stream = null;
     this.id = null;
   }
@@ -62,36 +64,49 @@ export class ScreenShare {
     this.video.contentHint = priorityOf(opts).hint;
     await this.video.applyConstraints(this._videoConstraints()).catch((e) => console.error(e));
     for (const [id, l] of this.links) {
-      if (codecChanged) this._serve(id, crypto.randomUUID()); else await this._tune(l);
+      if (codecChanged) this._serve(id, crypto.randomUUID()); else await this._tune(id, l);
     }
   }
 
-  _encoding() { return { maxBitrate: bitrateOf(this.opts) * 1e6, maxFramerate: PRESETS[this.opts.preset].fps }; }
+  // Как доходит голос до зрителя. Он важнее видео: при потерях уменьшаем картинку этому зрителю.
+  voiceReport(viewer, { loss, at }) {
+    const link = this.links.get(viewer), t = this.throttles.get(viewer);
+    if (!link || !t.report(loss, at)) return;
+    console.info('share', viewer.slice(0, 4), `потери голоса ${Math.round(loss * 100)}%, видео ${Math.round(t.factor * 100)}%`);
+    this._tune(viewer, link);
+    this.onViewers();
+  }
 
-  async _tune(link) {
+  // Кому сейчас картинка заметно снижена ради голоса.
+  get reduced() { return [...this.throttles].filter(([, t]) => t.factor < 0.8).map(([id]) => id); }
+
+  _encoding(viewer) { return { maxBitrate: Math.round(bitrateOf(this.opts) * 1e6 * this.throttles.get(viewer).factor), maxFramerate: PRESETS[this.opts.preset].fps }; }
+
+  async _tune(viewer, link) {
     const s = link.video.sender, params = s.getParameters();
     params.degradationPreference = priorityOf(this.opts).degrade;
-    if (params.encodings[0]) Object.assign(params.encodings[0], this._encoding());
+    if (params.encodings[0]) Object.assign(params.encodings[0], this._encoding(viewer));
     await s.setParameters(params).catch((e) => console.error(e));
   }
 
   _serve(viewer, sid) {
     this.links.get(viewer)?.close();
+    if (!this.throttles.has(viewer)) this.throttles.set(viewer, new Throttle());
     // Без подсказки WebRTC начинает с 300 кбит/с и первые секунды показывает «мыло».
-    const start = Math.min(bitrateOf(this.opts) * 1000, 6000);
+    const start = Math.min(Math.round(this._encoding(viewer).maxBitrate / 1000), 6000);
     const link = new Link({
       sid,
       send: (d) => this.sendTo(viewer, { k: 'screen', role: 'sharer', share: this.id, ...d }),
       tuneRemote: (sdp) => addFmtp(sdp, VIDEO, `x-google-start-bitrate=${start}`),
       onState: () => this.onViewers(),
     });
-    link.video = link.pc.addTransceiver(this.video, { direction: 'sendonly', sendEncodings: [this._encoding()] });
+    link.video = link.pc.addTransceiver(this.video, { direction: 'sendonly', sendEncodings: [this._encoding(viewer)] });
     const codecs = RTCRtpReceiver.getCapabilities('video').codecs;
     const want = codecs.filter((c) => c.mimeType.toUpperCase() === `VIDEO/${this.opts.codec}`);
     if (want.length) link.video.setCodecPreferences([...want, ...codecs.filter((c) => !want.includes(c))]);
     if (this.audio) link.pc.addTransceiver(this.audio, { direction: 'sendonly', sendEncodings: [{ maxBitrate: 192000 }] });
     this.links.set(viewer, link);
-    this._tune(link);
+    this._tune(viewer, link);
     link.offer();
     this.onViewers();
   }
@@ -112,6 +127,7 @@ export class ScreenShare {
     if (!this.links.has(viewer)) return;
     this.links.get(viewer).close();
     this.links.delete(viewer);
+    this.throttles.delete(viewer);
     this.onViewers();
   }
 
@@ -124,6 +140,7 @@ export class ScreenShare {
     s.getTracks().forEach((t) => t.stop());
     for (const l of this.links.values()) l.close();
     this.links.clear();
+    this.throttles.clear();
     if (!silent) this.onStop();
   }
 }

@@ -1,5 +1,6 @@
 'use strict';
-const { app, BrowserWindow, Menu, Tray, desktopCapturer, ipcMain, nativeImage, net, powerSaveBlocker, protocol, session, shell } = require('electron');
+const { app, BrowserWindow, Menu, Tray, clipboard, desktopCapturer, ipcMain, nativeImage, net, powerSaveBlocker, protocol, session, shell } = require('electron');
+const os = require('os');
 const path = require('path');
 const { pathToFileURL } = require('url');
 const { Room } = require('./room');
@@ -8,12 +9,23 @@ const { radminOff } = require('./radmin');
 const { Settings } = require('./settings');
 const { Updater } = require('./updater');
 const { Autostart, FLAG } = require('./autostart');
+const { Log } = require('./log');
+const { Overlay } = require('./overlay');
 const pkg = require('../../package.json');
 
 // --profile=имя: отдельные настройки и второй экземпляр на том же ПК (для проверки).
 const profile = process.argv.find((a) => a.startsWith('--profile='))?.slice(10).replace(/[^\w-]/g, '');
 app.setPath('userData', path.join(app.getPath('appData'), profile ? `Shtab-${profile}` : 'Shtab'));
 if (!app.requestSingleInstanceLock()) app.exit(0);
+
+const log = new Log(app.getPath('userData'));
+{
+  const { error } = console;
+  console.error = (...a) => { error(...a); log.write('main', ...a); };
+}
+process.on('uncaughtExceptionMonitor', (e) => log.write('main', 'сбой', e));
+process.on('unhandledRejection', (e) => console.error('unhandledRejection', e));
+log.write('main', `запуск ${app.getVersion()}`);
 
 app.setAppUserModelId('local.shtab.app');
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
@@ -33,13 +45,17 @@ const ICON_MUTED = path.join(__dirname, '..', '..', 'assets', 'icon-muted.png');
 const trayImage = (file) => nativeImage.createFromPath(file).resize({ width: 16, height: 16, quality: 'best' });
 protocol.registerSchemesAsPrivileged([{ scheme: 'shtab', privileges: { standard: true, secure: true, supportFetchAPI: true } }]);
 
-let win, tray, settings, hotkeys, room, blocker, updater, autostart;
+let win, tray, settings, hotkeys, room, blocker, updater, autostart, overlay, flashTimer;
 let quitting = false;
+let inTray = process.argv.includes(FLAG); // окно спрятано, кнопки на панели задач нет
 let pickedSource = null;
 let trayState = { inRoom: false, muted: false, deafened: false };
 
 const emit = (type, data) => { if (win && !win.isDestroyed()) win.webContents.send('event', { type, data }); };
-const showWindow = () => { if (win.isMinimized()) win.restore(); win.show(); win.focus(); };
+const showWindow = () => { inTray = false; if (win.isMinimized()) win.restore(); win.show(); win.focus(); };
+
+// Окно перед глазами. Свёрнутое окно Electron может считать активным, поэтому одного isFocused мало.
+const inFront = () => win.isFocused() && win.isVisible() && !win.isMinimized();
 
 function createWindow() {
   win = new BrowserWindow({
@@ -62,21 +78,65 @@ function createWindow() {
   });
   win.webContents.on('will-navigate', (e) => e.preventDefault());
   win.on('close', (e) => {
-    if (!quitting && settings.data.closeToTray) { e.preventDefault(); win.hide(); } else if (!quitting) { app.quit(); }
+    if (!quitting && settings.data.closeToTray) { e.preventDefault(); inTray = true; win.hide(); } else if (!quitting) { app.quit(); }
   });
+  win.on('focus', () => { stopFlash(); overlay.update(); });
+  for (const e of ['blur', 'minimize', 'restore', 'hide', 'show']) win.on(e, () => overlay.update());
   win.loadURL(`${ORIGIN}/index.html`);
 }
+
+// Сообщение в чате, а окно не на виду. У свёрнутого в трей окна нет кнопки на панели задач — мигает значок в трее.
+function flash() {
+  if (!settings.data.flash || inFront()) return;
+  if (!inTray) { win.flashFrame(true); return; }
+  if (flashTimer) return;
+  let on = false;
+  flashTimer = setInterval(() => { on = !on; tray.setImage(on ? nativeImage.createEmpty() : trayIcon()); }, 600);
+}
+function stopFlash() {
+  win.flashFrame(false);
+  clearInterval(flashTimer);
+  flashTimer = null;
+  tray?.setImage(trayIcon());
+}
+
+function setOverlay(on) {
+  settings.patch({ overlay: on });
+  overlay.update();
+  if (on) overlay.notify('Оверлей включён');
+  updateTray();
+  emit('settings', { overlay: on });
+}
+
+// Сведения для разбора неполадок. Без ников, адресов и названий устройств: отчёт отправляют в общий чат.
+async function diagnostics(client) {
+  const { nick, known, volumes, mic, out, ...rest } = settings.data;
+  const text = [
+    `Штаб ${app.getVersion()}${app.isPackaged ? '' : ' (из исходников)'}, Windows ${os.release()}, Electron ${process.versions.electron}`,
+    `Память: ${Math.round(os.totalmem() / 2 ** 30)} ГБ, ядер: ${os.cpus().length}, работает ${Math.round(process.uptime() / 60)} мин`,
+    `Radmin: адаптеров ${radminInterfaces().length}, ${await radminOff() ? 'сеть выключена' : 'сеть включена или состояние неизвестно'}`,
+    `Комната: ${!room ? 'нет' : room.hosting ? 'держит этот компьютер' : 'держит другой участник'}, знакомых адресов: ${known.length}`,
+    `Устройства: микрофон ${mic ? 'выбран' : 'по умолчанию'}, вывод ${out ? 'выбран' : 'по умолчанию'}`,
+    `Настройки: ${JSON.stringify(rest)}`,
+    `Состояние: ${JSON.stringify(client, null, 1)}`,
+    '', 'Журнал:', log.tail(150),
+  ].join('\n');
+  clipboard.writeText(log.redact(text));
+}
+
+const trayIcon = () => trayImage(trayState.inRoom && (trayState.muted || trayState.deafened) ? ICON_MUTED : ICON);
 
 function updateTray() {
   if (!tray) return;
   const { inRoom, muted, deafened } = trayState;
-  tray.setImage(trayImage(inRoom && (muted || deafened) ? ICON_MUTED : ICON));
+  tray.setImage(trayIcon());
   tray.setToolTip(inRoom ? `Штаб — ${deafened ? 'звук выключен' : muted ? 'микрофон выключен' : 'в комнате'}` : 'Штаб');
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: 'Открыть', click: showWindow },
     { type: 'separator' },
     { label: 'Выключить микрофон', type: 'checkbox', checked: muted, enabled: inRoom, click: () => emit('command', 'mute') },
     { label: 'Выключить звук', type: 'checkbox', checked: deafened, enabled: inRoom, click: () => emit('command', 'deafen') },
+    { label: 'Оверлей поверх игр', type: 'checkbox', checked: settings.data.overlay, click: () => setOverlay(!settings.data.overlay) },
     { label: 'Выйти из комнаты', enabled: inRoom, click: () => emit('command', 'leave') },
     { type: 'separator' },
     { label: 'Закрыть Штаб', click: () => app.quit() },
@@ -99,14 +159,16 @@ async function enterRoom({ nick, state }) {
   room = r;
   const live = (fn) => (x) => { if (room === r) fn(x); };
   r.on('message', live((m) => emit('message', m)));
-  r.on('status', live((s) => emit('status', s)));
+  r.on('status', live((s) => { log.write('room', s); emit('status', s); }));
   r.on('known', live((known) => settings.patch({ known })));
-  r.on('ended', live((reason) => { leaveRoom(); emit('ended', reason); }));
+  r.on('ended', live((reason) => { log.write('room', 'закрыта:', reason); leaveRoom(); emit('ended', reason); }));
   try {
     const welcome = await r.start();
+    log.write('room', r.hosting ? 'создана' : 'вход', `участников: ${welcome.peers.length + 1}`);
     blocker = powerSaveBlocker.start('prevent-app-suspension');
     return welcome;
   } catch (e) {
+    log.write('room', 'войти не удалось:', e.message);
     if (room === r) await leaveRoom();
     throw e;
   }
@@ -130,7 +192,16 @@ function setupIpc() {
     return fn(arg);
   });
   handle('init', () => ({ settings: settings.data, version: app.getVersion(), hotkeysOk: !!hotkeys, autostartOk: autostart.available }));
-  handle('settings', (p) => { settings.patch(p); if (p.hotkeys || p.inputMode) applyHotkeys(); });
+  handle('settings', (p) => {
+    settings.patch(p);
+    if (p.hotkeys || p.inputMode) applyHotkeys();
+    if ('overlay' in p) { overlay.update(); updateTray(); }
+    if (p.overlay || p.overlayPos) overlay.notify('Оверлей будет здесь');
+  });
+  handle('overlay', (s) => overlay.set(s));
+  handle('overlay-toggle', () => setOverlay(!settings.data.overlay));
+  handle('flash', flash);
+  handle('diagnostics', diagnostics);
   // Ошибку возвращаем значением: Electron добавляет к исключениям служебный английский текст.
   handle('enter', (o) => enterRoom(o).then((welcome) => ({ welcome }), (e) => ({ error: e.message })));
   handle('leave', leaveRoom);
@@ -143,6 +214,7 @@ function setupIpc() {
   });
   handle('send', (m) => { room?.send(m); });
   handle('sources', async () => (await desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 320, height: 180 } }))
+    .filter((s) => s.id !== overlay.sourceId)
     .map((s, _i, all) => ({ id: s.id, name: sourceName(s, all), thumb: s.thumbnail.isEmpty() ? null : s.thumbnail.toDataURL() })));
   handle('pick', (s) => { pickedSource = s; });
   handle('record-hotkey', (single) => hotkeys?.record(single) ?? null);
@@ -153,10 +225,12 @@ function setupIpc() {
 }
 
 app.on('second-instance', () => win && showWindow());
-app.on('before-quit', () => { quitting = true; });
-app.on('will-quit', () => { leaveRoom(); hotkeys?.stop(); settings?.flush(); });
+app.on('before-quit', () => { quitting = true; overlay?.stop(); });
+app.on('will-quit', () => { clearInterval(flashTimer); leaveRoom(); hotkeys?.stop(); settings?.flush(); });
 app.on('window-all-closed', () => app.quit());
 app.on('web-contents-created', (_e, wc) => {
+  wc.on('console-message', ({ level, message }) => { if (level !== 'debug') log.write(`окно, ${level}`, message); });
+  wc.on('render-process-gone', (_ev, d) => log.write('окно', `процесс завершился: ${d.reason}, код ${d.exitCode}`));
   wc.on('before-input-event', (e, i) => { // без перезагрузки страницы: она бы оборвала звонок
     if (i.type === 'keyDown' && ((i.control && i.code === 'KeyR') || i.code === 'F5')) e.preventDefault();
   });
@@ -196,6 +270,7 @@ app.whenReady().then(() => {
   autostart = new Autostart(app, profile ? null : process.env.PORTABLE_EXECUTABLE_FILE);
   autostart.refresh(settings.data.autostart);
 
+  overlay = new Overlay({ url: `${ORIGIN}/overlay.html`, settings: settings.data, hidden: () => win.isDestroyed() || inFront() });
   setupIpc();
   createWindow();
   tray = new Tray(trayImage(ICON));

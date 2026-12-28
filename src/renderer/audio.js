@@ -98,6 +98,9 @@ export class AudioEngine {
     this.micStream = this.micSrc = this.micMeter = this.micCopy = null;
   }
 
+  // Громкость микрофона не ниже level, даже если кнопка микрофона его выключила.
+  micLouder(level) { return !!this.micMeter && this.micMeter.level >= level; }
+
   micSpeaking() {
     const loud = this.micMeter ? this._speaking(this.micMeter) : false;
     return this.gate ? this.gate.open : loud;
