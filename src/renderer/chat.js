@@ -1,4 +1,4 @@
-// Чат. Текст идёт каждому участнику через сигнальный сервер, картинки — напрямую (images.js). Нигде не хранится.
+// Чат. Текст идёт каждому участнику через сигнальный сервер, картинки и файлы — напрямую (images.js, files.js). Нигде не хранится.
 const MAX_TEXT = 2000;
 const MAX_ITEMS = 300;
 const URL_RE = /https?:\/\/[^\s<>"]+/gi;
@@ -80,6 +80,9 @@ export class Chat {
     return this._received(nick, blob);
   }
 
+  // Карточка файла (files.js): своя или от друга.
+  addFile(nick, el) { if (nick) this._received(nick, el); else this._add('Вы', el, true); }
+
   _received(nick, content) {
     this._add(nick, content, false);
     if (!this.opened) this.unread++;
@@ -87,11 +90,11 @@ export class Chat {
     return true;
   }
 
-  // content — текст или Blob с картинкой
+  // content — текст, Blob с картинкой или готовый элемент
   _add(nick, content, own) {
     const { list } = this;
     const stick = own || list.scrollHeight - list.scrollTop - list.clientHeight < 40; // не дёргаем, если читают старое
-    const li = document.createElement('li'), head = document.createElement('div'), who = document.createElement('b'), body = document.createElement(content instanceof Blob ? 'img' : 'p');
+    const li = document.createElement('li'), head = document.createElement('div'), who = document.createElement('b'), body = content instanceof Element ? content : document.createElement(content instanceof Blob ? 'img' : 'p');
     li.classList.toggle('own', own);
     who.textContent = nick;
     head.append(who, ` ${time()}`);
@@ -100,7 +103,7 @@ export class Chat {
       body.alt = `Картинка от ${nick}`;
       body.onclick = () => window.open(`shtab://app/image.html#${body.src}`);
       body.onload = () => { if (stick) list.scrollTop = list.scrollHeight; };
-    } else fill(body, content, this.openLink);
+    } else if (body !== content) fill(body, content, this.openLink);
     li.append(head, body);
     list.append(li);
     while (list.children.length > MAX_ITEMS) this._remove(list.firstChild);

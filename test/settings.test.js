@@ -12,6 +12,13 @@ test('в старый файл добавляются новые поля дем
   fs.rmSync(dir, { recursive: true });
 });
 
+test('галочка шумоподавления превращается в выбор', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shtab-'));
+  const ns = (saved) => { fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify(saved)); return new Settings(dir).data.ns; };
+  assert.deepEqual([{ ns: true }, { ns: false }, {}, { ns: 'strong' }].map(ns), ['normal', 'off', 'normal', 'strong']);
+  fs.rmSync(dir, { recursive: true });
+});
+
 test('настройки переносятся из папки Lanline один раз', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'shtab-'));
   const oldDir = path.join(root, 'old'), dir = path.join(root, 'new');

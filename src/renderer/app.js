@@ -4,6 +4,7 @@ import { ScreenShare, ScreenViewer, PRESETS, CODECS, PRIORITIES, bitrateOf } fro
 import { Sounds } from './sounds.js';
 import { Chat } from './chat.js';
 import { Images, shrink } from './images.js';
+import { Files } from './files.js';
 import { startTheme } from './theme.js';
 
 const $ = (id) => document.getElementById(id);
@@ -58,6 +59,7 @@ const tabs = (map, current) => { for (const [id, v] of Object.entries(map)) $(id
 // ---------- Устройства ----------
 let outId = '';
 let micLabel = null;
+let denoise = false; // работает сильное шумоподавление
 let micBusy = Promise.resolve();
 
 async function devices(kind) {
@@ -72,7 +74,9 @@ function openMic() {
     const dev = resolveDevice(list, S.mic);
     micLabel = (dev || list.find((d) => d.deviceId === 'default') || list[0])?.label ?? null;
     try {
-      const track = await audio.openMic({ deviceId: dev?.deviceId, aec: S.aec, ns: S.ns, agc: S.agc });
+      denoise = S.ns === 'strong' && await audio.loadDenoiser();
+      if (S.ns === 'strong' && !denoise) toast('Сильное шумоподавление не запустилось, работает обычное', 9000);
+      const track = await audio.openMic({ deviceId: dev?.deviceId, aec: S.aec, ns: S.ns !== 'off' && !denoise, agc: S.agc });
       track.onended = () => openMic();
       await routeMic();
     } catch (e) {
@@ -85,14 +89,14 @@ function openMic() {
   return micBusy;
 }
 
-// Режим «По голосу» пропускает микрофон через порог громкости.
+// Перед отправкой микрофон проходит сильное шумоподавление и порог громкости, если они включены.
 async function routeMic() {
   let track;
-  try { track = await audio.outgoing(S.inputMode === 'vad', S.vad); }
+  try { track = await audio.outgoing({ gate: S.inputMode === 'vad', denoise, db: S.vad }); }
   catch (e) {
     console.error('gate', e);
-    track = await audio.outgoing(false);
-    toast('Активация по голосу не запустилась: микрофон передаётся постоянно', 9000);
+    track = await audio.outgoing({});
+    toast('Обработка микрофона не запустилась: он передаётся как есть', 9000);
   }
   mesh.setTrack(track);
 }
@@ -121,9 +125,7 @@ navigator.mediaDevices.addEventListener('devicechange', () => {
 // ---------- Микрофон / звук ----------
 const micLive = () => !muted && !deafened && (S.inputMode !== 'ptt' || pttDown);
 function applyMic() {
-  const live = micLive();
-  const t = audio.micStream?.getAudioTracks()[0];
-  if (t) t.enabled = live;
+  audio.setLive(micLive());
 }
 function pushState() {
   const state = { muted: muted || deafened, deafened, share: share.id };
@@ -159,8 +161,8 @@ function onPtt(down) {
 }
 
 // ---------- «Вас не слышно» ----------
-const HINT_AFTER = 1000, HINT_MS = 4000;
-let hintScore = 0, hintTimer, hinting = false;
+const HINT_AFTER = 500, HINT_MS = 4000;
+let hintScore = 0, hintLoud = false, hintTimer, hinting = false;
 let hintSaid = false; // звуковой сигнал — один раз на каждое выключение микрофона
 function showHint(on) {
   clearTimeout(hintTimer);
@@ -173,8 +175,11 @@ function watchHint(ms) {
   const on = S.muteHint && muted && !deafened && S.inputMode !== 'ptt';
   if (!on) { hintScore = 0; if (hinting) showHint(false); return; }
   const level = S.inputMode === 'vad' ? 10 ** (S.vad / 20) : 0.02;
-  if (audio.micLouder(level)) hintScore = Math.min(HINT_AFTER, hintScore + ms * 2); // между слогами бывает тихо
-  else hintScore = Math.max(0, hintScore - ms);
+  const loud = audio.micLouder(level);
+  // Щелчок клавиши громкий один замер, слог — несколько подряд. Паузы между словами счёт почти не сбивают.
+  if (loud && hintLoud) hintScore = Math.min(HINT_AFTER, hintScore + ms);
+  else if (!loud) hintScore = Math.max(0, hintScore - ms / 4);
+  hintLoud = loud;
   if (hintScore < HINT_AFTER) return;
   if (!hintSaid) { hintSaid = true; sounds.play('unheard'); }
   showHint(true);
@@ -245,6 +250,7 @@ function leaveUi(reason) {
   sounds.play('leave');
   chat.clear();
   images.clear();
+  files.clear();
   viewer.clear();
   share.stop(true);
   mesh.clear();
@@ -262,7 +268,11 @@ function leaveUi(reason) {
   $('enterError').textContent = reason || '';
   api.tray({ inRoom: false, muted: false, deafened: false });
 }
-async function leave() { leaveUi(); await api.leave(); }
+async function leave() {
+  if (files.busy && !confirm('Файлы ещё передаются, выход прервёт передачу. Выйти из комнаты?')) return;
+  leaveUi();
+  await api.leave();
+}
 
 // ---------- Участники ----------
 function onWelcome(w, first) {
@@ -304,6 +314,7 @@ function onLeave(id) {
   mesh.remove(id);
   share.drop(id);
   images.drop(id);
+  files.drop(id);
   viewer.close(id);
   p.el?.remove();
   renderPeople();
@@ -391,8 +402,10 @@ setInterval(() => {
 
 // Пинг и потери у каждого участника.
 setInterval(async () => {
+  const rows = [];
   for (const p of [...people.values()]) {
     const q = await mesh.quality(p.id).catch(() => null);
+    if (q) rows.push({ id: p.id, report: q.report });
     if (q?.report) share.voiceReport(p.id, q.report);
     const el = p.el?.querySelector('.net');
     if (!el) continue;
@@ -406,6 +419,7 @@ setInterval(async () => {
     el.classList.toggle('bad', bad);
     el.classList.toggle('warn', !bad && (q.rtt >= 150 || loss >= 2));
   }
+  files.voice(rows);
 }, 2000);
 
 // ---------- Чат ----------
@@ -413,6 +427,12 @@ const chatArrived = () => { friendSound('chat'); api.flash(); };
 const images = new Images({
   send: signal,
   onImage: async (from, blob) => { const nick = people.get(from)?.nick; if (nick && await chat.receiveImage(nick, blob)) chatArrived(); },
+});
+const files = new Files({
+  send: signal,
+  nick: (id) => people.get(id)?.nick,
+  onOffer: (from, el) => { const nick = people.get(from)?.nick; if (nick) { chat.addFile(nick, el); chatArrived(); } },
+  disk: { save: api.fileSave, write: api.fileWrite, done: api.fileDone, abort: api.fileAbort, show: api.fileShow },
 });
 const chat = new Chat({
   panel: $('chat'), list: $('chatList'), form: $('chatForm'), input: $('chatInput'), attach: $('attach'),
@@ -436,26 +456,38 @@ const chat = new Chat({
   },
 });
 $('bChat').onclick = () => chat.toggle();
-async function attachImage(files) {
-  const file = [...files].find((f) => f.type.startsWith('image/'));
-  if (!file || !me) return false;
+const isImage = (f) => f.type.startsWith('image/');
+function offerFile(file) {
+  if (!me) return;
+  if (!online) { toast('Связь восстанавливается, отправьте чуть позже'); return; }
+  if (!people.size) { toast('В комнате пока никого нет: отправлять файл некому'); return; }
+  if (!file.size) { toast(`«${file.name}» пустой`); return; }
+  chat.addFile(null, files.offer(file, [...people.keys()]));
+}
+// Одна картинка показывается прямо в чате, остальное — файлами.
+async function attach(list) {
+  list = [...list];
+  if (!list.length || !me) return;
   if (!chat.opened) chat.toggle(true);
+  if (list.length > 1 || !isImage(list[0])) { list.forEach(offerFile); return; }
   try {
-    const blob = await shrink(file);
+    const blob = await shrink(list[0]);
     if (me) chat.setImage(blob);
-  } catch (e) { console.error('image', e.message); toast('Не удалось открыть картинку'); }
-  return true;
+  } catch (e) { console.error('image', e.message); offerFile(list[0]); }
 }
 // Снимок экрана: Win+Shift+S, затем Ctrl+V в любом месте комнаты.
 addEventListener('paste', (e) => {
   if (!me || document.querySelector('dialog[open]')) return;
-  if ([...e.clipboardData.files].some((f) => f.type.startsWith('image/'))) { e.preventDefault(); attachImage(e.clipboardData.files); }
+  if (e.clipboardData.files.length) { e.preventDefault(); attach(e.clipboardData.files); }
 });
 addEventListener('dragover', (e) => { e.preventDefault(); $('room').classList.add('drop'); });
 addEventListener('dragleave', (e) => { if (!e.relatedTarget) $('room').classList.remove('drop'); });
-addEventListener('drop', (e) => { e.preventDefault(); $('room').classList.remove('drop'); attachImage(e.dataTransfer.files); });
+addEventListener('drop', (e) => { e.preventDefault(); $('room').classList.remove('drop');
+  if (me && [...e.dataTransfer.items].some((i) => i.webkitGetAsEntry()?.isDirectory)) { toast('Папку отправить нельзя: сначала упакуйте её в архив'); return; }
+  attach(e.dataTransfer.files);
+});
 $('pickImage').onclick = () => $('imageFile').click();
-$('imageFile').onchange = () => { attachImage($('imageFile').files); $('imageFile').value = ''; };
+$('imageFile').onchange = () => { attach($('imageFile').files); $('imageFile').value = ''; };
 
 // ---------- Демонстрация ----------
 function buildQuality(root) {
@@ -581,10 +613,12 @@ function renderVad() {
 $('sVad').oninput = () => { save({ vad: Number($('sVad').value) }); audio.setThreshold(S.vad); renderVad(); };
 
 async function openSettings() {
-  for (const [id, k] of [['sAec', 'aec'], ['sNs', 'ns'], ['sAgc', 'agc']]) {
+  for (const [id, k] of [['sAec', 'aec'], ['sAgc', 'agc']]) {
     $(id).checked = S[k];
     $(id).onchange = () => { save({ [k]: $(id).checked }); openMic(); };
   }
+  $('sNs').value = S.ns;
+  $('sNs').onchange = () => { save({ ns: $('sNs').value }); openMic(); };
   for (const r of document.querySelectorAll('[name=mode]')) {
     r.checked = r.value === S.inputMode;
     r.onchange = () => {
@@ -702,6 +736,7 @@ function onRoomEvent({ type, data }) {
       const d = data.data;
       if (d.k === 'voice') mesh.receive(data.from, d);
       else if (d.k === 'image') { if (people.has(data.from)) images.receive(data.from, d); }
+      else if (d.k === 'file') { if (people.has(data.from)) files.receive(data.from, d); }
       else if (d.k === 'chat') { const p = people.get(data.from); if (p && chat.receive(p.nick, d.text)) chatArrived(); }
       else if (d.k === 'screen') (d.role === 'viewer' ? share : viewer).receive(data.from, d);
     }
@@ -713,4 +748,4 @@ $('nick').oninput = stopAutoEnter; // ник меняют — сами не вх
 renderControls();
 applyOutput();
 if (S.autoEnter && S.nick) { autoLeft = 30; autoEnter(); }
-window.debugApp = { audio, mesh, share, viewer, people, S, sounds, chat, images }; // для автотестов
+window.debugApp = { audio, mesh, share, viewer, people, S, sounds, chat, images, files }; // для автотестов

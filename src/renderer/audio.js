@@ -21,8 +21,9 @@ export class AudioEngine {
     this.peers = new Map();
     this.buf = new Float32Array(1024);
     this.micStream = null;
-    this.micMeter = null;
-    this.gate = null; // {ctx, node, track, open} в режиме активации по голосу
+    this.rawMeter = null;
+    this.live = false; // передаётся ли микрофон (кнопка, рация)
+    this.gate = null; // обработка перед отправкой: {ctx, track, node, open — порог громкости, meter — после шумоподавления}
   }
 
   async setOutput(id) {
@@ -32,8 +33,25 @@ export class AudioEngine {
 
   setDeafened(on) { this.master.gain.setTargetAtTime(on ? 0 : 1, this.ctx.currentTime, 0.01); }
 
+  // Уровень микрофона: после сильного шумоподавления, если оно включено, иначе как есть.
+  get micMeter() { return this.gate?.meter || this.rawMeter; }
+
+  // Включает и выключает передачу микрофона.
+  setLive(on) {
+    this.live = on;
+    for (const t of [this.micStream?.getAudioTracks()[0], this.gate?.track]) if (t) t.enabled = on;
+  }
+
+  // Готовит сильное шумоподавление. false — не вышло.
+  async loadDenoiser() {
+    try {
+      this.rnnoise ??= await WebAssembly.compile(await (await fetch('rnnoise/rnnoise.wasm')).arrayBuffer());
+      return true;
+    } catch (e) { console.error('rnnoise', e); return false; }
+  }
+
   _meter(node) {
-    const an = this.ctx.createAnalyser();
+    const an = node.context.createAnalyser();
     an.fftSize = 1024;
     node.connect(an);
     return { an, last: 0 };
@@ -55,34 +73,48 @@ export class AudioEngine {
     this.closeMic();
     const stream = await navigator.mediaDevices.getUserMedia({ audio });
     this.micStream = stream;
+    this.setLive(this.live);
     // Уровень меряем по копии дорожки: основную выключает кнопка микрофона.
     this.micCopy = stream.getAudioTracks()[0].clone();
+    this.micCopy.enabled = true;
     this.micSrc = this.ctx.createMediaStreamSource(new MediaStream([this.micCopy]));
-    this.micMeter = this._meter(this.micSrc);
+    this.rawMeter = this._meter(this.micSrc);
     return stream.getAudioTracks()[0];
   }
 
-  // Дорожка для отправки: прямо с микрофона или через порог громкости (db).
-  async outgoing(useGate, db) {
+  // Дорожка для отправки: прямо с микрофона или через сильное шумоподавление и порог громкости (db).
+  async outgoing({ gate: useGate, denoise, db }) {
     this._closeGate();
     const stream = this.micStream;
     if (!stream) return null;
-    if (!useGate) return stream.getAudioTracks()[0];
+    if (!useGate && !denoise) return stream.getAudioTracks()[0];
     // Отдельный контекст без вывода: микрофон не должен зависеть от наушников.
     const ctx = new AudioContext({ latencyHint: 'interactive', sampleRate: 48000, sinkId: { type: 'none' } });
-    try { await ctx.audioWorklet.addModule('gate.js'); } catch (e) { ctx.close(); throw e; }
+    try { await Promise.all([useGate && ctx.audioWorklet.addModule('gate.js'), denoise && ctx.audioWorklet.addModule('denoise.js')]); } catch (e) { ctx.close(); throw e; }
     if (this.micStream !== stream) { ctx.close(); return null; } // микрофон закрыли, пока загружались
-    const node = new AudioWorkletNode(ctx, 'gate', { channelCount: 1, channelCountMode: 'explicit', outputChannelCount: [1] });
+    const mono = { channelCount: 1, channelCountMode: 'explicit', outputChannelCount: [1] };
     const dest = new MediaStreamAudioDestinationNode(ctx, { channelCount: 1 });
-    ctx.createMediaStreamSource(stream).connect(node).connect(dest);
-    const gate = { ctx, node, open: false, track: dest.stream.getAudioTracks()[0] };
-    node.port.onmessage = (e) => { gate.open = e.data; };
+    const gate = { ctx, open: false, track: dest.stream.getAudioTracks()[0] };
+    gate.track.enabled = this.live;
+    let last;
+    if (denoise) {
+      // Шум убираем и при выключенном микрофоне: иначе «Вас не слышно» срабатывало бы на клавиатуру. Наружу не пускает gate.track.
+      last = ctx.createMediaStreamSource(new MediaStream([this.micCopy]))
+        .connect(new AudioWorkletNode(ctx, 'denoise', { ...mono, processorOptions: { module: this.rnnoise } }));
+      gate.meter = this._meter(last);
+    } else last = ctx.createMediaStreamSource(stream);
+    if (useGate) {
+      gate.node = new AudioWorkletNode(ctx, 'gate', mono);
+      gate.node.port.onmessage = (e) => { gate.open = e.data; };
+      last = last.connect(gate.node);
+    }
+    last.connect(dest);
     this.gate = gate;
     this.setThreshold(db);
     return gate.track;
   }
 
-  setThreshold(db) { if (this.gate) this.gate.node.parameters.get('threshold').value = 10 ** (db / 20); }
+  setThreshold(db) { if (this.gate?.node) this.gate.node.parameters.get('threshold').value = 10 ** (db / 20); }
 
   _closeGate() {
     this.gate?.track.stop();
@@ -95,7 +127,7 @@ export class AudioEngine {
     this.micCopy?.stop();
     this.micSrc?.disconnect();
     this.micStream?.getTracks().forEach((t) => { t.onended = null; t.stop(); });
-    this.micStream = this.micSrc = this.micMeter = this.micCopy = null;
+    this.micStream = this.micSrc = this.rawMeter = this.micCopy = null;
   }
 
   // Громкость микрофона не ниже level, даже если кнопка микрофона его выключила.
@@ -103,7 +135,7 @@ export class AudioEngine {
 
   micSpeaking() {
     const loud = this.micMeter ? this._speaking(this.micMeter) : false;
-    return this.gate ? this.gate.open : loud;
+    return this.gate?.node ? this.gate.open : loud;
   }
 
   attachPeer(id, track, volume) {

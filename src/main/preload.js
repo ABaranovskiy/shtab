@@ -19,6 +19,11 @@ contextBridge.exposeInMainWorld('shtab', {
   overlay: call('overlay'),
   overlayToggle: call('overlay-toggle'),
   flash: call('flash'),
+  fileSave: call('file-save'),
+  fileWrite: call('file-write'),
+  fileDone: call('file-done'),
+  fileAbort: call('file-abort'),
+  fileShow: call('file-show'),
   diagnostics: call('diagnostics'),
   onEvent: (cb) => { ipcRenderer.on('event', (_e, m) => cb(m)); },
 });

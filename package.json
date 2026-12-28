@@ -8,7 +8,7 @@
   "main": "src/main/main.js",
   "scripts": {
     "start": "electron .",
-    "test": "node --test --test-force-exit --test-timeout=20000 test/server.test.js test/settings.test.js test/room.test.js test/updater.test.js test/radmin.test.js test/autostart.test.js test/throttle.test.js test/log.test.js",
+    "test": "node --test --test-force-exit --test-timeout=20000 test/server.test.js test/settings.test.js test/room.test.js test/updater.test.js test/radmin.test.js test/autostart.test.js test/throttle.test.js test/log.test.js test/denoise.test.js test/downloads.test.js test/pace.test.js",
     "test:e2e": "node test/e2e.js",
     "dist": "node scripts/patch-portable.js && electron-builder --win portable"
   },

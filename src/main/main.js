@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, Menu, Tray, clipboard, desktopCapturer, ipcMain, nativeImage, net, powerSaveBlocker, protocol, session, shell } = require('electron');
+const { app, BrowserWindow, Menu, Tray, clipboard, desktopCapturer, dialog, ipcMain, nativeImage, net, powerSaveBlocker, protocol, session, shell } = require('electron');
 const os = require('os');
 const path = require('path');
 const { pathToFileURL } = require('url');
@@ -11,6 +11,7 @@ const { Updater } = require('./updater');
 const { Autostart, FLAG } = require('./autostart');
 const { Log } = require('./log');
 const { Overlay } = require('./overlay');
+const { Downloads } = require('./downloads');
 const pkg = require('../../package.json');
 
 // --profile=имя: отдельные настройки и второй экземпляр на том же ПК (для проверки).
@@ -45,7 +46,7 @@ const ICON_MUTED = path.join(__dirname, '..', '..', 'assets', 'icon-muted.png');
 const trayImage = (file) => nativeImage.createFromPath(file).resize({ width: 16, height: 16, quality: 'best' });
 protocol.registerSchemesAsPrivileged([{ scheme: 'shtab', privileges: { standard: true, secure: true, supportFetchAPI: true } }]);
 
-let win, tray, settings, hotkeys, room, blocker, updater, autostart, overlay, flashTimer;
+let win, tray, settings, hotkeys, room, blocker, updater, autostart, overlay, flashTimer, downloads;
 let quitting = false;
 let inTray = process.argv.includes(FLAG); // окно спрятано, кнопки на панели задач нет
 let pickedSource = null;
@@ -201,6 +202,16 @@ function setupIpc() {
   handle('overlay', (s) => overlay.set(s));
   handle('overlay-toggle', () => setOverlay(!settings.data.overlay));
   handle('flash', flash);
+  downloads = new Downloads(async (name) => {
+    const r = await dialog.showSaveDialog(win, { title: 'Сохранить файл', defaultPath: path.join(app.getPath('downloads'), name) });
+    return r.canceled ? undefined : r.filePath;
+  });
+  handle('file-save', (o) => downloads.save(o));
+  handle('file-write', (o) => downloads.write(o));
+  handle('file-done', (id) => downloads.done(id));
+  handle('file-abort', (id) => downloads.abort(id));
+  // Только показываем в папке: сами полученные файлы не запускаем.
+  handle('file-show', (id) => { const p = downloads.pathOf(id); if (p) shell.showItemInFolder(p); });
   handle('diagnostics', diagnostics);
   // Ошибку возвращаем значением: Electron добавляет к исключениям служебный английский текст.
   handle('enter', (o) => enterRoom(o).then((welcome) => ({ welcome }), (e) => ({ error: e.message })));
@@ -226,7 +237,7 @@ function setupIpc() {
 
 app.on('second-instance', () => win && showWindow());
 app.on('before-quit', () => { quitting = true; overlay?.stop(); });
-app.on('will-quit', () => { clearInterval(flashTimer); leaveRoom(); hotkeys?.stop(); settings?.flush(); });
+app.on('will-quit', () => { downloads?.stop(); clearInterval(flashTimer); leaveRoom(); hotkeys?.stop(); settings?.flush(); });
 app.on('window-all-closed', () => app.quit());
 app.on('web-contents-created', (_e, wc) => {
   wc.on('console-message', ({ level, message }) => { if (level !== 'debug') log.write(`окно, ${level}`, message); });

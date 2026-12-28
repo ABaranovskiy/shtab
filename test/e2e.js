@@ -1,7 +1,7 @@
 'use strict';
-// Проверка на настоящих экземплярах приложения. node test/e2e.js [voice|screen|extras|badnet] [путь к exe]
+// Проверка на настоящих экземплярах приложения. node test/e2e.js [voice|screen|extras|badnet|noise|files] [путь к exe]
 const { _electron } = require('playwright-core');
-const { spawn } = require('child_process');
+const { spawn, execFileSync } = require('child_process');
 const assert = require('node:assert');
 const { BadNet } = require('./badnet');
 const fs = require('fs'), os = require('os'), path = require('path');
@@ -406,15 +406,184 @@ async function badnet() {
   await net.close();
 }
 
+// Речь (голос Windows) вперемешку со стуком клавиатуры и вентилятором, потом только шум.
+function noisySpeech(file) {
+  execFileSync('powershell.exe', ['-NoProfile', '-Command', `Add-Type -AssemblyName System.Speech
+    $s = New-Object System.Speech.Synthesis.SpeechSynthesizer
+    $s.SetOutputToWaveFile($env:WAV, (New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo(48000, 'Sixteen', 'Mono')))
+    $s.Speak('Hello, can you hear me while somebody is typing on the keyboard next to me'); $s.Dispose()`], { env: { ...process.env, WAV: file } });
+  const b = fs.readFileSync(file), at = b.indexOf('data') + 8, speech = (b.length - at) >> 1, n = speech + 48000 * 4;
+  const out = Buffer.alloc(44 + n * 2);
+  let fan = 0, key = 0;
+  for (let i = 0; i < n; i++) {
+    fan += (Math.random() * 2 - 1 - fan) * 0.08;
+    key = i % 7200 === 0 ? 0.25 : key * 0.996;
+    const v = (i < speech ? b.readInt16LE(at + i * 2) / 32768 : 0) + fan * 0.12 + key * (Math.random() * 2 - 1);
+    out.writeInt16LE(Math.round(Math.max(-1, Math.min(1, v)) * 32767), 44 + i * 2);
+  }
+  out.write('RIFF', 0); out.writeUInt32LE(36 + n * 2, 4); out.write('WAVEfmt ', 8); out.writeUInt32LE(16, 16); out.writeUInt16LE(1, 20); out.writeUInt16LE(1, 22);
+  out.writeUInt32LE(48000, 24); out.writeUInt32LE(96000, 28); out.writeUInt16LE(2, 32); out.writeUInt16LE(16, 34); out.write('data', 36); out.writeUInt32LE(n * 2, 40);
+  fs.writeFileSync(file, out);
+  return n / 48000;
+}
+
+async function noise() {
+  const port = 17805;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shtab-noise-')), wav = path.join(dir, 'mic.wav');
+  dirs.add(dir);
+  const seconds = noisySpeech(wav);
+  const [a, b] = await Promise.all([launch('Аня', port, { ns: true }, [`--use-file-for-fake-audio-capture=${wav}`]), launch('Боря', port)]);
+  assert.equal(await a.page.evaluate(() => debugApp.S.ns), 'normal', 'старая галочка не перенеслась');
+  await enter(a);
+  await enter(b);
+  await Promise.all([a, b].map((x) => linked(x, 1)));
+  // Что слышит Боря за один круг записи: громкая часть и типичный уровень тихой.
+  const heard = async () => {
+    await sleep(1500);
+    const l = await b.page.evaluate(async (ms) => {
+      const id = [...debugApp.people.keys()][0], r = [];
+      for (const end = performance.now() + ms; performance.now() < end;) { debugApp.audio.peerSpeaking(id); r.push(debugApp.audio.peers.get(id).meter.level); await new Promise((f) => setTimeout(f, 25)); }
+      return r.sort((x, y) => x - y);
+    }, seconds * 1000);
+    return { quiet: l[Math.floor(l.length * 0.25)], loud: l[Math.floor(l.length * 0.95)] };
+  };
+  const show = (h) => `речь ${h.loud.toFixed(4)}, шум ${h.quiet.toFixed(5)}`;
+  await a.page.click('#bGear');
+  await a.page.selectOption('#sNs', 'off');
+  const off = await heard();
+  log('   выключено:', show(off));
+  await a.page.selectOption('#sNs', 'strong');
+  await until('сильное шумоподавление включилось', () => a.page.evaluate(() => !!debugApp.audio.gate?.meter && !debugApp.audio.micStream.getAudioTracks()[0].getSettings().noiseSuppression));
+  if (SHOTS) { await a.page.locator('#sNs').scrollIntoViewIfNeeded(); await a.page.screenshot({ path: path.join(SHOTS, 'noise.png') }); }
+  const strong = await heard();
+  log('   сильное:', show(strong));
+  assert.ok(off.quiet > 0.002, 'в записи нет шума');
+  assert.ok(strong.quiet < off.quiet / 20, 'шум не подавлен');
+  assert.ok(strong.loud > off.loud / 2, 'речь пропала вместе с шумом');
+  log('ok: шум подавлен, речь доходит');
+
+  await a.page.click('input[value=vad]');
+  await a.page.locator('#sVad').fill('-45');
+  await hears(b, 'Аня', 12000);
+  await a.page.click('input[value=voice]');
+  await a.page.click('#settings [data-close]');
+  await a.page.click('#bMic');
+  await sleep(500);
+  const muted = await heard();
+  assert.ok(muted.loud < 0.0005, 'звук идёт при выключенном микрофоне');
+  assert.ok(await a.page.evaluate(() => debugApp.sounds.last.unheard > 0), 'нет подсказки при речи с выключенным микрофоном');
+  await a.page.click('#bGear'); // смена режима не должна включить микрофон
+  for (const v of ['normal', 'strong']) await a.page.selectOption('#sNs', v);
+  assert.ok((await heard()).loud < 0.0005, 'смена шумоподавления включила микрофон');
+  await a.page.click('#settings [data-close]');
+  await a.page.click('#bMic');
+  await hears(b, 'Аня', 12000);
+  log('ok: вместе с порогом и кнопкой микрофона');
+}
+
+async function files() {
+  const { createHash, randomFillSync } = require('crypto');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shtab-files-'));
+  dirs.add(dir);
+  const mb = Number(process.env.FILE_MB) || 300, src = path.join(dir, 'архив.zip'), dst = path.join(dir, 'получено.zip');
+  const fd = fs.openSync(src, 'w'), block = Buffer.alloc(1 << 20), sum = createHash('sha256');
+  for (let i = 0; i < mb; i++) { if (i % 16 === 0) randomFillSync(block); block.writeUInt32LE(i); sum.update(block); fs.writeSync(fd, block); }
+  fs.writeSync(fd, Buffer.from('хвост')); sum.update(Buffer.from('хвост'));
+  fs.closeSync(fd);
+  const saveTo = (c, file) => c.app.evaluate(({ dialog }, f) => { dialog.showSaveDialog = async (_w, o) => { globalThis.asked = o.defaultPath; return f ? { filePath: f } : { canceled: true }; }; }, file);
+  const text = (c) => c.page.locator('.file').last().innerText();
+  const press = (c, name) => c.page.locator('.file button', { hasText: name }).last().click();
+  const written = (c) => c.page.evaluate(() => [...debugApp.files.downs.values()].at(-1).written);
+
+  const net = new BadNet(ip);
+  const [a, b] = await Promise.all(['Аня', 'Боря'].map((n) => launch(n, 17806)));
+  await enter(a);
+  await enter(b);
+  await Promise.all([a, b].map((x) => linked(x, 1)));
+  await a.page.setInputFiles('#imageFile', src);
+  await until('карточка у Бори', async () => (await text(b)).includes('архив.zip'));
+  await b.page.click('#bChat');
+  await saveTo(b, null);
+  await press(b, 'Скачать');
+  await until('отказ от сохранения возвращает кнопку', () => b.page.isVisible('.file button:has-text("Скачать")'));
+  assert.match(await b.app.evaluate(() => globalThis.asked), /архив\.zip$/);
+  await saveTo(b, dst);
+  await press(b, 'Скачать');
+  const t0 = performance.now();
+  await until('половина', async () => (await written(b)) > mb * 5e5, 90000);
+  assert.ok(await a.page.evaluate(() => debugApp.files.busy));
+  if (SHOTS) { await b.page.screenshot({ path: path.join(SHOTS, 'file-down.png') }); await a.page.screenshot({ path: path.join(SHOTS, 'file-up.png') }); }
+  assert.ok(!fs.existsSync(dst), 'недокачанный файл виден под настоящим именем');
+  const before = await written(b);
+  await a.page.evaluate(() => [...debugApp.files.ups.values()].forEach((u) => u.link.pc.close()));
+  await until('загрузка продолжилась', async () => (await b.page.evaluate(() => [...debugApp.files.downs.values()][0].link?.ok)) && (await written(b)) > before + 1e7, 40000);
+  await until('файл скачан', async () => (await text(b)).includes('Показать в папке'), 90000);
+  log(`   ${mb} МБ за ${((performance.now() - t0) / 1000).toFixed(1)} с вместе с обрывом`);
+  const got = createHash('sha256');
+  for await (const c of fs.createReadStream(dst)) got.update(c);
+  assert.equal(got.digest('hex'), sum.digest('hex'), 'содержимое отличается');
+  assert.match(fs.readFileSync(`${dst}:Zone.Identifier`, 'utf8'), /ZoneId=3/);
+  await until('отправитель видит, кто скачал', async () => (await text(a)).includes('Боря: скачал'));
+  const heap = async (c) => Math.round((await c.app.evaluate(({ app }) => app.getAppMetrics().reduce((s, m) => s + m.memory.workingSetSize, 0))) / 1024);
+  log('   память программ, МБ:', await heap(a), await heap(b));
+  log('ok: большой файл дошёл целиком, загрузка пережила обрыв');
+
+  const second = path.join(dir, 'второй.zip');
+  await saveTo(b, second);
+  await a.page.setInputFiles('#imageFile', src);
+  await until('вторая карточка', async () => (await b.page.locator('.file').count()) === 2);
+  await press(b, 'Скачать');
+  await until('пошла вторая', async () => (await written(b)) > 0);
+  await press(b, 'Отменить');
+  await until('временный файл удалён', () => fs.readdirSync(dir).length === 2);
+  await press(b, 'Скачать');
+  await until('пошла снова', async () => (await written(b)) > 0);
+  await press(a, 'Больше не раздавать');
+  await until('Боря узнал', async () => (await text(b)).includes('Отправитель убрал файл'));
+  await until('временный файл удалён', () => fs.readdirSync(dir).length === 2);
+  assert.ok(!(await a.page.evaluate(() => debugApp.files.busy)));
+  log('ok: отмена с обеих сторон не оставляет следов');
+  await Promise.all([a, b].map(async (x) => { await x.app.close(); apps.delete(x.app); }));
+
+  // Узкий канал: файл не должен испортить голос.
+  net.mbps = 20;
+  const [c, d] = await Promise.all(['Вова', 'Глеб'].map((n) => launch(n, 17807)));
+  for (const x of [c, d]) { await net.attach(x); await enter(x); }
+  await Promise.all([c, d].map((x) => linked(x, 1)));
+  await sleep(4000); // запоминается обычный пинг
+  await saveTo(d, second);
+  await c.page.setInputFiles('#imageFile', src);
+  await until('карточка у Глеба', () => d.page.evaluate(() => debugApp.files.downs.size));
+  await d.page.click('#bChat');
+  await press(d, 'Скачать');
+  const rtts = [], t1 = performance.now();
+  let from = 0;
+  for (let i = 0; i < 30; i++) {
+    await sleep(1000);
+    if (i === 9) from = await written(d);
+    const q = await c.page.evaluate(async () => { const pc = [...debugApp.mesh.peers.values()][0].link.pc, s = [...(await pc.getStats()).values()]; const r = s.find((x) => x.type === 'remote-inbound-rtp'), p = s.find((x) => x.type === 'candidate-pair' && x.nominated); return { rtt: p.currentRoundTripTime * 1000, loss: r?.fractionLost, rate: [...debugApp.files.ups.values()][0]?.pace.rate || 0 }; });
+    rtts.push(q);
+  }
+  const mbit = ((await written(d)) - from) * 8 / 20e6;
+  const late = rtts.slice(10), avg = late.reduce((s, q) => s + q.rtt, 0) / late.length, loss = late.reduce((s, q) => s + (q.loss || 0), 0) / late.length;
+  log(`   канал 20 Мбит/с: файл ${mbit.toFixed(1)} Мбит/с, пинг голоса ${avg.toFixed(0)} мс (до ${Math.max(...late.map((q) => q.rtt)).toFixed(0)}), потери ${(loss * 100).toFixed(1)}%`);
+  if (process.env.MEASURE) log(rtts.map((q) => `${q.rtt.toFixed(0)}/${((q.loss || 0) * 100).toFixed(0)}%/${(q.rate * 8 / 1e6).toFixed(0)}`).join(' '));
+  assert.ok(avg < 200 && loss < 0.03, 'файл мешает голосу');
+  assert.ok(mbit > 6, 'файл почти не идёт');
+  await net.close();
+  log('ok: файл уступает канал голосу');
+}
+
 (async () => {
   const which = process.argv[2];
-  if (!which) { // сценарии независимы — запускаем одновременно
-    const codes = await Promise.all(['voice', 'screen', 'extras', 'badnet'].map((n) => new Promise((r) => spawn(process.execPath, [__filename, n], { stdio: 'inherit' }).on('exit', r))));
+  if (!which) { // сценарии независимы — запускаем одновременно, кроме показа экрана: он меряет частоту кадров
+    const run = (n) => new Promise((r) => spawn(process.execPath, [__filename, n], { stdio: 'inherit' }).on('exit', r));
+    const codes = [...await Promise.all(['voice', 'extras', 'badnet'].map(run)), ...await Promise.all(['noise', 'files'].map(run)), await run('screen')];
     process.exit(codes.some(Boolean) ? 1 : 0);
   }
   let code = 0;
-  const guard = setTimeout(() => { console.error('Превышено время'); for (const a of apps) kill(a); process.exit(1); }, 110000);
-  try { await { voice, screen, extras, badnet }[which](); log(which, 'ПРОЙДЕН'); }
+  const guard = setTimeout(async () => { console.error('Превышено время'); for (const a of apps) kill(a); await sleep(1000); for (const d of dirs) try { fs.rmSync(d, { recursive: true, force: true }); } catch { /* занят */ } process.exit(1); }, Number(process.env.GUARD) || 110000);
+  try { await { voice, screen, extras, badnet, noise, files }[which](); log(which, 'ПРОЙДЕН'); }
   catch (e) { console.error(`${which} ПРОВАЛЕН:`, e.message); code = 1; }
   clearTimeout(guard);
   await Promise.all([...apps].map((a) => Promise.race([a.close().catch(() => {}), sleep(4000).then(() => { kill(a); })])));
